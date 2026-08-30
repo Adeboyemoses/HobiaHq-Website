@@ -1,0 +1,4 @@
+# Cloudflare Pages redirects
+https://www.hobiahq.com/*  https://hobiahq.com/:splat  301
+/home                      /                           301
+/index.html                /                           301
