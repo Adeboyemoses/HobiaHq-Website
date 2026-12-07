@@ -2,17 +2,30 @@ name = "hobiahq"
 pages_build_output_dir = "dist"
 compatibility_date = "2026-12-01"
 
+# Once this file is deployed it is the source of truth for the Pages project's bindings and plain-text
+# variables: anything set only in the dashboard stops applying. Preview deployments use these same
+# bindings (there is no [env.preview]), so a preview branch writes to the real database and bucket.
+
 [[d1_databases]]
 binding = "DB"
 database_name = "hobiahq-admin"
-database_id = "REPLACE_WITH_ID"
+database_id = "REPLACE_WITH_ID"   # the id from `npx wrangler d1 create`; commit it before the first deploy
 
 [[r2_buckets]]
 binding = "MEDIA"
 bucket_name = "hobiahq-media"
 
+# The contact form (functions/api/waitlist.js) uses the WAITLIST_KV namespace that was set up in the
+# dashboard. Copy its id from Settings > Bindings (or `npx wrangler pages download config hobiahq`),
+# then uncomment this block BEFORE the first deploy from this file, or the form loses its KV binding.
+# [[kv_namespaces]]
+# binding = "WAITLIST_KV"
+# id = "REPLACE_WITH_EXISTING_KV_ID"
+
 # Non-sensitive settings. Secrets (ADMIN_EMAILS, BUILD_TOKEN, GITHUB_DEPLOY_TOKEN, ZEPTO_TOKEN,
-# MAIL_FROM, MAIL_TO, TURNSTILE_SECRET) are set in Cloudflare, never here. Do not set ENVIRONMENT.
+# TURNSTILE_SECRET) are set in Cloudflare, never here. Do not set ENVIRONMENT.
+# Any other plain-text variable the dashboard shows today (for example MAIL_FROM, MAIL_TO, ALLOWED_ORIGIN,
+# RATE_MAX, MAIL_CONFIRM, WAITLIST_WEBHOOK) must be copied here or set again as a Secret before the first deploy.
 [vars]
 GITHUB_REPO = "Adeboyemoses/HobiaHq-Website"
-TURNSTILE_SITE_KEY = ""   # paste the Turnstile site key
+TURNSTILE_SITE_KEY = "0x4AAAAAAGkff8lc6qA_uWQq"   # public site key, the same one as src/site.mjs
