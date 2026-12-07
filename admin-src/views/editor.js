@@ -14,6 +14,7 @@ import { api, uploadImage } from '../api.js';
 import { errorMessage } from '../lib/errors.js';
 import { h, mount, statusLine } from '../lib/dom.js';
 import { articleApi } from '../lib/ids.js';
+import { scheduleAt, formatScheduled, toLocalInputs } from '../lib/time.js';
 import { formFromDoc, docFromForm, sendableDoc } from '../lib/doc.js';
 import { initialSave, reduceSave, saveStatus } from '../lib/savestate.js';
 import { reconcileLostSave, unsavedText } from '../lib/recover.js';
@@ -24,6 +25,7 @@ import { createFields } from '../editor/fields.js';
 import { createSeo } from '../editor/seo.js';
 
 const AUTOSAVE_MS = 2000;
+const TIME_ZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } })();
 const STATUS = { draft: 'Draft', scheduled: 'Scheduled', live: 'Live' };
 
 const DEPLOY_NOTE = {
@@ -126,13 +128,32 @@ export async function renderEditor(main, ctx, id) {
   const unpublishBtn = h('button', { class: 'btn btn--ghost btn--sm', type: 'button', onclick: () => confirmUnpublish() }, 'Unpublish');
   const unpublishBox = h('div', { class: 'confirm__box confirm__box--stack', hidden: true });
 
+  // Schedule: a date and a time in the editor's own time zone, sent as UTC. Not offered once the article is live.
+  const dateInput = h('input', { id: 'sched-date', type: 'date', min: toLocalInputs(Date.now(), TIME_ZONE).date, 'aria-describedby': 'sched-hint' });
+  const timeInput = h('input', { id: 'sched-time', type: 'time', 'aria-describedby': 'sched-hint' });
+  const scheduleBtn = h('button', { class: 'btn btn--ghost', type: 'button', 'aria-describedby': 'pub-checks pub-status', onclick: () => schedule() }, 'Schedule');
+  const cancelScheduleBtn = h('button', { class: 'btn btn--ghost btn--sm', type: 'button', onclick: () => cancelSchedule() }, 'Cancel schedule');
+  const scheduleBox = h('div', { class: 'stack-sm', role: 'group', 'aria-labelledby': 'sched-h' },
+    h('h3', { id: 'sched-h' }, 'Schedule'),
+    h('div', { class: 'field' }, h('label', { for: 'sched-date' }, 'Date'), dateInput),
+    h('div', { class: 'field' }, h('label', { for: 'sched-time' }, 'Time'), timeInput),
+    h('p', { class: 'hint', id: 'sched-hint' }, `In your time zone (${TIME_ZONE.replace(/_/g, ' ')}). Goes live within about 15 minutes after this time, plus build time.`),
+    h('div', { class: 'actions' }, scheduleBtn, cancelScheduleBtn));
+  if (article.status === 'scheduled' && typeof article.publish_at === 'number') {
+    ({ date: dateInput.value, time: timeInput.value } = toLocalInputs(article.publish_at, TIME_ZONE));
+  }
+
   function refreshPanel() {
     const st = STATUS[article.status] ? article.status : 'draft';
     chip.className = `chip chip--${st}`;
     chip.textContent = STATUS[st];
-    if (article.live) {
+    if (st === 'scheduled' && typeof article.publish_at === 'number') {
+      mount(liveLine, article.publish_at > Date.now()
+        ? `Scheduled for ${formatScheduled(article.publish_at, TIME_ZONE)}. It goes live within about 15 minutes after that, plus build time.`
+        : `Scheduled for ${formatScheduled(article.publish_at, TIME_ZONE)}. It goes live when the next site build finishes.`);
+    } else if (article.live) {
       const path = `/insights/${article.live.slug}/`;
-      mount(liveLine, st === 'scheduled' ? 'Scheduled for ' : 'On the site at ', h('a', { href: path, target: '_blank', rel: 'noopener' }, path));
+      mount(liveLine, 'On the site at ', h('a', { href: path, target: '_blank', rel: 'noopener' }, path));
     } else mount(liveLine, 'Not on the site.');
     const { doc, slug } = current();
     seo.update({ title: doc.title, description: doc.description, slug, cover: doc.cover });
@@ -143,10 +164,16 @@ export async function renderEditor(main, ctx, id) {
       blocking.map((t) => h('li', { class: 'check check--block' }, h('span', { class: 'check__tag' }, 'Blocks publishing'), t)),
       warnings.map((t) => h('li', { class: 'check check--warn' }, h('span', { class: 'check__tag' }, 'Suggestion'), t)),
       !blocking.length && !warnings.length ? h('li', { class: 'check check--ok' }, 'Ready to publish.') : null);
-    publishBtn.textContent = article.live ? 'Publish changes' : 'Publish';
+    publishBtn.textContent = st === 'scheduled' ? 'Publish now' : article.live ? 'Publish changes' : 'Publish';
     publishBtn.disabled = blocking.length > 0 || save.conflict;
-    unpublishBtn.hidden = !article.live;
-    if (!article.live) unpublishBox.hidden = true;
+    scheduleBox.hidden = st === 'live';   // the server refuses to schedule a live article
+    scheduleBtn.textContent = st === 'scheduled' ? 'Reschedule' : 'Schedule';
+    scheduleBtn.disabled = blocking.length > 0 || save.conflict;
+    dateInput.disabled = timeInput.disabled = save.conflict;
+    cancelScheduleBtn.hidden = st !== 'scheduled';
+    cancelScheduleBtn.disabled = save.conflict;
+    unpublishBtn.hidden = !article.live || st === 'scheduled';   // a scheduled article is cancelled, not unpublished
+    if (unpublishBtn.hidden) unpublishBox.hidden = true;
   }
   pubStatus.id = 'pub-status';
 
@@ -279,31 +306,64 @@ export async function renderEditor(main, ctx, id) {
     return DEPLOY_NOTE[deploy] || null;
   }
 
-  function publish() {
+  /* Publish now (no `at`) or schedule (`at` = UTC ISO). Both save first, in the same queue, then POST /publish. */
+  function publish(at = null) {
     if (save.conflict) return;
-    if (canonicalBad()) { pubStatus.show(`Not published. ${CANON_MSG}`, 'err'); return; }
+    const verb = at ? 'scheduled' : 'published';
+    if (canonicalBad()) { pubStatus.show(`Not ${verb}. ${CANON_MSG}`, 'err'); return; }
     publishBtn.disabled = true;
-    pubStatus.show('Saving before publishing...');
+    scheduleBtn.disabled = true;
+    pubStatus.show(`Saving before ${at ? 'scheduling' : 'publishing'}...`);
     enqueue(async () => {
       if (save.conflict) return;
       if (save.dirty || JSON.stringify(current()) !== savedSnap) {
-        if (!(await doSave(false))) { pubStatus.show('Not published: the article could not be saved first.', 'err'); return; }
+        if (!(await doSave(false))) { pubStatus.show(`Not ${verb}: the article could not be saved first.`, 'err'); return; }
       }
-      pubStatus.show('Publishing...');
+      pubStatus.show(at ? 'Scheduling...' : 'Publishing...');
       try {
-        const res = await call(articleApi(id, 'publish'), { method: 'POST', body: { expectedUpdatedAt: save.token } });
+        const res = await call(articleApi(id, 'publish'), { method: 'POST', body: at ? { expectedUpdatedAt: save.token, at } : { expectedUpdatedAt: save.token } });
         article = res.article;
         dispatch({ type: 'token', token: res.article.updated_at });
+        if (at) {
+          pubStatus.show(`Scheduled for ${formatScheduled(Date.parse(at), TIME_ZONE)}. It goes live within about 15 minutes after that, plus build time.`, 'ok');
+          return;
+        }
         const note = deployNote(res.deploy);
         if (note) pubStatus.show(`Published in the admin. Warning: ${note}`, 'warn');
         else pubStatus.show('Publishing... live in about two minutes.', 'ok');
       } catch (err) {
-        if (err.status === 409 && err.code === 'conflict') { pubStatus.show('Not published.', 'err'); enterConflict(); return; }
+        if (err.status === 409 && err.code === 'conflict') { pubStatus.show(`Not ${verb}.`, 'err'); enterConflict(); return; }
         if (err.code === 'blocked' && Array.isArray(err.data?.blocking)) {
-          pubStatus.show(`Not published. ${err.data.blocking.join(' ')}`, 'err');
+          pubStatus.show(`Not ${verb}. ${err.data.blocking.join(' ')}`, 'err');
           return;
         }
-        pubStatus.show(`Not published. ${errorMessage(err)}`, 'err');
+        pubStatus.show(`Not ${verb}. ${errorMessage(err)}`, 'err');
+      }
+    }).finally(refreshPanel);
+  }
+
+  function schedule() {
+    if (save.conflict) return;
+    const r = scheduleAt(dateInput.value, timeInput.value, TIME_ZONE);
+    if (!r.ok) { pubStatus.show(r.message, 'err'); (dateInput.value ? timeInput : dateInput).focus(); return; }
+    publish(r.iso);
+  }
+
+  function cancelSchedule() {
+    if (save.conflict) return;
+    cancelScheduleBtn.disabled = true;
+    pubStatus.show('Cancelling the schedule...');
+    enqueue(async () => {
+      if (save.conflict) return;
+      try {
+        const res = await call(articleApi(id, 'unpublish'), { method: 'POST' });
+        article = res.article;
+        dispatch({ type: 'token', token: res.article.updated_at });
+        pubStatus.show('Schedule cancelled. The article is a draft again.', 'ok');
+        scheduleBtn.focus();
+      } catch (err) {
+        if (err.status === 409 && err.code === 'conflict') { pubStatus.show('The schedule was not cancelled.', 'err'); enterConflict(); return; }
+        pubStatus.show(`The schedule was not cancelled. ${errorMessage(err)}`, 'err');
       }
     }).finally(refreshPanel);
   }
@@ -399,6 +459,7 @@ export async function renderEditor(main, ctx, id) {
         checks,
         h('div', { class: 'actions' }, publishBtn, unpublishBtn),
         unpublishBox,
+        scheduleBox,
         pubStatus),
       h('section', { class: 'panel stack-sm', 'aria-labelledby': 'det-h' },
         h('h2', { id: 'det-h' }, 'Details'),

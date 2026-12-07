@@ -179,6 +179,18 @@ The site is built so an AI assistant can read it without running any script:
 
 A plain statement about `llms.txt`: it is a proposed convention, and the large AI companies have not committed to reading it. It costs nothing to publish. What reliably helps is the rest of this list: content in plain HTML, crawlers allowed, structured data, and articles worth quoting.
 
+## Scheduling
+
+In the editor, pick a date and time next to Publish and choose Schedule. The time is in your own time zone and is stored in UTC. The article stays private until then. Cancel schedule turns it back into a draft.
+
+A GitHub workflow (`.github/workflows/scheduled-publish.yml`) runs every 15 minutes and asks the admin whether any scheduled article is due. If one is, it starts the Deploy workflow, which publishes it and then tells the admin it is live. So a scheduled article goes live within about 15 minutes after its time, plus the build time (about two minutes). It needs the same `BUILD_TOKEN` secret as the deploy.
+
+Things to know:
+
+- Publishing right now never depends on this workflow. The Publish button starts a deploy by itself.
+- GitHub pauses scheduled workflows in a repository with no activity for 60 days (it emails the repo admins). Scheduled articles would then wait. To resume: GitHub > Actions > "Scheduled publish" > Enable workflow, or push any commit. Run it by hand any time with "Run workflow".
+- Do not remove `workflow_dispatch` from `deploy.yml`; the scheduler uses it.
+
 ## Changing things
 
 - **Company facts** (address, phone, email, descriptor): `SITE` in `src/site.mjs`. They flow into every page, the footer, the structured data and `llms.txt`.

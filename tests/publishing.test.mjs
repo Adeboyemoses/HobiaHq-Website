@@ -469,3 +469,65 @@ test('saveArticle: two same-millisecond saves from one token give one win, one 4
     assert.equal((await listVersions(env, a.id)).length, 1);
   } finally { Date.now = real; }
 });
+
+// ---- Task 14: the scheduling cron's view, end to end (GET /due -> deploy -> POST /deployed)
+const dueNow = async (env) => (await (await dueGet({ env })).json()).due;
+
+test('GET /due returns 0 before the scheduled time and 1 after it', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const at = Date.now() + HOUR;
+  await pub(env, a, { at: new Date(at).toISOString() });
+  const real = Date.now;
+  try {
+    assert.equal(await dueNow(env), 0, 'before the time');
+    Date.now = () => at - 1;
+    assert.equal(await dueNow(env), 0, 'one millisecond before');
+    Date.now = () => at + 1000;
+    assert.equal(await dueNow(env), 1, 'after the time');
+  } finally { Date.now = real; }
+});
+
+test('after markDeployed (POST /deployed) GET /due returns 0 again', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const at = Date.now() + HOUR;
+  await pub(env, a, { at: new Date(at).toISOString() });
+  const real = Date.now;
+  try {
+    Date.now = () => at + 1000;
+    assert.equal(await dueNow(env), 1);
+    const exp = await buildExport(env, new Date(Date.now()));
+    assert.equal(await markDeployed(env, exp.generated_at, Date.now()), 1);
+    assert.equal(await dueNow(env), 0);
+    assert.equal((await getArticle(env, a.id)).status, 'live');
+  } finally { Date.now = real; }
+});
+
+test('scheduling a time in the past publishes immediately and is never due', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const p = await pub(env, a, { at: new Date(Date.now() - HOUR).toISOString() });
+  assert.equal(p.status, 'live');
+  assert.equal(p.publish_at, null);
+  assert.equal(await dueNow(env), 0);
+  assert.equal((await buildExport(env, new Date())).articles.length, 1);
+});
+
+test('cancelling a schedule (unpublish) returns the article to a draft, off the export and not due', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const at = Date.now() + HOUR;
+  const s = await pub(env, a, { at: new Date(at).toISOString() });
+  assert.equal(s.status, 'scheduled');
+  const d = await unpublishArticle(env, a.id, ED);
+  assert.equal(d.status, 'draft');
+  assert.equal(d.publish_at, null);
+  assert.equal(d.live, null);
+  const real = Date.now;
+  try {
+    Date.now = () => at + HOUR;
+    assert.equal(await dueNow(env), 0);
+    assert.equal((await buildExport(env, new Date(Date.now()))).articles.length, 0);
+  } finally { Date.now = real; }
+});

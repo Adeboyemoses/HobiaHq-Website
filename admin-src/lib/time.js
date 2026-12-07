@@ -21,3 +21,70 @@ export function relativeTime(ms, now = Date.now()) {
   else text = plural(Math.floor(abs / DAY), 'day');
   return future ? `in ${text}` : `${text} ago`;
 }
+
+/* ---- Scheduling: the writer picks a date and time in their own time zone; the server wants UTC. ----
+ * The time zone is always passed in (the editor uses Intl's resolved zone) so these stay deterministic in tests. */
+export const MIN_LEAD_MS = MINUTE;   // a scheduled time must be at least a minute ahead
+export const SCHEDULE_PAST_MESSAGE = 'Choose a time in the future.';
+
+const PART_KEYS = ['year', 'month', 'day', 'hour', 'minute', 'second'];
+
+function zoneParts(ms, timeZone) {
+  const fmt = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+  const out = {};
+  for (const p of fmt.formatToParts(new Date(ms))) if (PART_KEYS.includes(p.type)) out[p.type] = Number(p.value);
+  return out;
+}
+
+/* The zone's offset from UTC at an instant, in ms (Lagos is +1 hour, New York -5 or -4). */
+function zoneOffset(ms, timeZone) {
+  const p = zoneParts(ms, timeZone);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
+}
+
+/* "2026-12-09" + "09:00" in a zone -> UTC ISO string, or null when empty, malformed, or the time does not exist there. */
+export function localToUtcIso(date, time, timeZone) {
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || ''), t = /^(\d{2}):(\d{2})$/.exec(time || '');
+  if (!d || !t) return null;
+  const [y, mo, da, hh, mi] = [d[1], d[2], d[3], t[1], t[2]].map(Number);
+  const wall = Date.UTC(y, mo - 1, da, hh, mi);
+  const check = new Date(wall);
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== da || hh > 23 || mi > 59) return null;
+  try {
+    let guess = wall - zoneOffset(wall, timeZone);
+    guess = wall - zoneOffset(guess, timeZone);   // the offset at the answer, in case a clock change sits between
+    const back = zoneParts(guess, timeZone);
+    if (back.year !== y || back.month !== mo || back.day !== da || back.hour !== hh || back.minute !== mi) return null;   // skipped by a clock change
+    return new Date(guess).toISOString();
+  } catch { return null; }   // unknown time zone
+}
+
+/* Validates the picker values. { ok: true, iso } or { ok: false, message }. */
+export function scheduleAt(date, time, timeZone, now = Date.now()) {
+  if (!date || !time) return { ok: false, message: 'Choose a date and a time.' };
+  const iso = localToUtcIso(date, time, timeZone);
+  if (!iso) return { ok: false, message: 'That date or time is not valid in your time zone. Choose another.' };
+  if (Date.parse(iso) < now + MIN_LEAD_MS) return { ok: false, message: SCHEDULE_PAST_MESSAGE };
+  return { ok: true, iso };
+}
+
+/* "Lagos time", "New York time" */
+export function zoneLabel(timeZone) {
+  const name = String(timeZone || 'UTC').split('/').pop().replace(/_/g, ' ');
+  return name === 'UTC' ? 'UTC' : `${name} time`;
+}
+
+/* "Tue 9 Dec, 09:00 (Lagos time)"; the year is added when it is not the current one. */
+export function formatScheduled(ms, timeZone, now = Date.now()) {
+  const parts = {};
+  for (const p of new Intl.DateTimeFormat('en-GB', { timeZone, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(ms))) parts[p.type] = p.value;
+  const yearNow = zoneParts(now, timeZone).year;
+  const year = Number(parts.year) === yearNow ? '' : ` ${parts.year}`;
+  return `${parts.weekday} ${parts.day} ${parts.month}${year}, ${parts.hour}:${parts.minute} (${zoneLabel(timeZone)})`;
+}
+
+/* The date and time inputs' values for an instant, in a zone (to prefill when rescheduling). */
+export function toLocalInputs(ms, timeZone) {
+  const p = zoneParts(ms, timeZone), z = (n) => String(n).padStart(2, '0');
+  return { date: `${p.year}-${z(p.month)}-${z(p.day)}`, time: `${z(p.hour)}:${z(p.minute)}` };
+}

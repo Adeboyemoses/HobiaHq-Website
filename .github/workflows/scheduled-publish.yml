@@ -1,0 +1,50 @@
+# Starts a site deploy when a scheduled article has come due.
+#
+# Every 15 minutes this asks the admin (GET /api/admin/due) how many scheduled articles are due but not yet
+# on the public site. If there are any, it starts the Deploy workflow (deploy.yml), whose last step tells the
+# admin they are live (POST /api/admin/deployed), which brings the count back to 0.
+#
+# Good to know:
+# - A scheduled article goes live within about 15 minutes after its time, plus the build time.
+# - Publishing now never depends on this workflow: the Publish button triggers a deploy by itself.
+# - GitHub PAUSES scheduled workflows in a repository with no activity (commits, etc.) for 60 days, and
+#   emails the repo admins when it does. Scheduled articles would then wait. To resume: Actions tab >
+#   "Scheduled publish" > "Enable workflow" (or just push a commit).
+# - deploy.yml must keep its workflow_dispatch trigger, and its concurrency group (cancel-in-progress: false)
+#   makes a deploy started here queue behind one that is already running.
+#
+# Needs the BUILD_TOKEN secret (same one deploy.yml uses). Optional variable: SITE_URL.
+name: Scheduled publish
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+permissions:
+  actions: write   # to start deploy.yml
+concurrency:
+  group: scheduled-publish
+  cancel-in-progress: false
+jobs:
+  check-due:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start a deploy if scheduled articles are due
+        env:
+          BUILD_TOKEN: ${{ secrets.BUILD_TOKEN }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://hobiahq.com' }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          body="$(curl --fail-with-body -sS -H "Authorization: Bearer $BUILD_TOKEN" "$SITE_URL/api/admin/due")"
+          due="$(jq -r '.due' <<<"$body")"
+          if ! [[ "$due" =~ ^[0-9]+$ ]]; then
+            echo "::error::GET /api/admin/due did not return a non-negative integer for .due: $body"
+            exit 1
+          fi
+          echo "Scheduled articles due: $due"
+          if [ "$due" -gt 0 ]; then
+            gh workflow run deploy.yml --ref main --repo "$GITHUB_REPOSITORY"
+            echo "Started deploy.yml"
+          fi
