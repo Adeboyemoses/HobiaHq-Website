@@ -1,0 +1,12 @@
+name = "hobiahq"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hobiahq-admin"
+database_id = "REPLACE_WITH_ID"
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "hobiahq-media"
