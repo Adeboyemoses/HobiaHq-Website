@@ -199,3 +199,16 @@ test('C1: a whitespace-only title or summary fails the build with the field name
   let x = good(); x.articles[0].title = '   '; let r = buildWith(x); assert.notEqual(r.status, 0); assert.match(r.stderr, /"title"/);
   x = good(); x.articles[0].description = ' '; r = buildWith(x); assert.notEqual(r.status, 0); assert.match(r.stderr, /"description"/);
 });
+
+test('M2: a renamed article also redirects its Markdown copy', () => {
+  const r = read(out, '_redirects').split('\n');
+  assert.ok(r.includes('/insights/old-name/ /insights/built-with-a-cover/ 301'));
+  assert.ok(r.includes('/insights/old-name.md /insights/built-with-a-cover.md 301'));
+  // A redirect whose target has no Markdown copy in this build gets no .md line.
+  const x = good(); x.redirects = [{ from: '/insights/gone/', to: '/insights/not-built/' }];
+  const o = tmp(); const f = path.join(tmp(), 'r.json'); fs.writeFileSync(f, JSON.stringify(x));
+  assert.equal(run(['--local', f, '--out', o]).status, 0);
+  const lines = read(o, '_redirects').split('\n');
+  assert.ok(lines.includes('/insights/gone/ /insights/not-built/ 301'));
+  assert.ok(!lines.some((l) => l.startsWith('/insights/gone.md')));
+});

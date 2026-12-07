@@ -210,9 +210,16 @@ ${lines.map((l, i) => `<path fill="#F3F6F5" d="${outline(f600, l, 80, y0 + i * s
 } catch (e) { console.warn('share images skipped:', e.message); if (fs.existsSync('public/assets/og/default.png')) for (const p of built.filter(p => !p.cover)) fs.copyFileSync('public/assets/og/default.png', path.join(OUT, `assets/og/${p.slug}.png`)); }
 
 // ── redirects from the export, after public/_redirects ───────────────────
+// A renamed article's Markdown copy moves too: /insights/<old>.md -> /insights/<new>.md, when this build wrote <new>.md.
+const ARTICLE_PATH = /^\/insights\/([a-z0-9]+(?:-[a-z0-9]+)*)\/$/;
+const mdRedirect = r => {
+  const from = r.from.match(ARTICLE_PATH), to = r.to.match(ARTICLE_PATH);
+  return from && to && slugs.has(to[1]) ? `/insights/${from[1]}.md /insights/${to[1]}.md 301` : null;
+};
 if (exported.redirects.length) {
   const f = path.join(OUT, '_redirects'), cur = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
-  fs.writeFileSync(f, (cur && !cur.endsWith('\n') ? cur + '\n' : cur) + exported.redirects.map(r => `${r.from} ${r.to} 301`).join('\n') + '\n');
+  const lines = exported.redirects.flatMap(r => [`${r.from} ${r.to} 301`, mdRedirect(r)].filter(Boolean));
+  fs.writeFileSync(f, (cur && !cur.endsWith('\n') ? cur + '\n' : cur) + lines.join('\n') + '\n');
 }
 
 console.log(`built ${allPages.length} pages, ${posts.length} listed article(s), ${all.length - posts.length} noindex -> ${OUT}/`);
