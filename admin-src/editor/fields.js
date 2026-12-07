@@ -5,8 +5,10 @@
 import { h, mount } from '../lib/dom.js';
 import { LIMITS, validateSlug } from '../../shared/article-rules.js';
 import { addTopics, authorOptions, SlugFollow } from '../lib/doc.js';
+import { coverValue, isAcceptedType, TYPE_MESSAGE } from '../lib/imagemath.js';
+import { openCropDialog } from './crop.js';
 
-export function createFields({ form, slug, published, liveSlug, onChange }) {
+export function createFields({ form, slug, published, liveSlug, cover: savedCover, upload, onChange }) {
   const follow = new SlugFollow({ slug, title: form.title, published });
   let tags = [...form.tags];
   const changed = () => onChange();
@@ -116,6 +118,43 @@ export function createFields({ form, slug, published, liveSlug, onChange }) {
   form.takeaways.forEach((t) => pointRow(t));
   syncPoints();
 
+  // ---- cover image: the photo is chosen and cropped in a dialog, then uploaded; it only counts once it has alt text
+  let pending = savedCover ? { key: savedCover.key, width: savedCover.width, height: savedCover.height } : null;
+  const coverFile = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', hidden: true, 'aria-hidden': 'true', tabindex: '-1' });
+  const coverImg = h('img', { class: 'cover__img', alt: '', width: '1200', height: '630' });
+  const coverAlt = h('input', { id: 'f-cover-alt', type: 'text', maxlength: '300', autocomplete: 'off', value: savedCover?.alt || '', 'aria-describedby': 'f-cover-help' });
+  const coverHelp = h('p', { id: 'f-cover-help', class: 'hint', 'aria-live': 'polite' });
+  const coverMsg = h('p', { class: 'hint status--err', role: 'alert', hidden: true });
+  const chooseBtn = h('button', { type: 'button', class: 'btn btn--ghost btn--sm', onclick: () => coverFile.click() });
+  const removeCover = h('button', { type: 'button', class: 'btn btn--ghost btn--sm', onclick: () => { pending = null; coverAlt.value = ''; showCover(); chooseBtn.focus(); changed(); } }, 'Remove cover');
+  const coverDetails = h('div', { class: 'field' }, h('label', { for: 'f-cover-alt' }, 'Describe the cover photo'), coverAlt, coverHelp);
+  function showCover() {
+    coverImg.hidden = !pending;
+    if (pending) coverImg.src = `/media/${pending.key}`;
+    coverDetails.hidden = removeCover.hidden = !pending;
+    chooseBtn.textContent = pending ? 'Replace cover photo' : 'Choose cover photo';
+    coverHelp.textContent = coverAlt.value.trim()
+      ? 'Read aloud by screen readers and shown if the photo cannot load.'
+      : 'Required. Say what the photo shows, for people who cannot see it. The cover is not saved until you do.';
+  }
+  coverAlt.addEventListener('input', () => { showCover(); changed(); });
+  coverFile.addEventListener('change', async () => {
+    const file = coverFile.files[0];
+    coverFile.value = '';
+    coverMsg.hidden = true;
+    if (!file) return;
+    if (!isAcceptedType(file.type)) { coverMsg.textContent = TYPE_MESSAGE; coverMsg.hidden = false; return; }
+    const res = await openCropDialog(file, { upload, returnFocus: chooseBtn });
+    if (!res) return;
+    pending = res;
+    showCover();
+    changed();
+    coverAlt.focus();
+  });
+  showCover();
+  const coverField = h('div', { class: 'field cover' }, h('p', { class: 'label' }, 'Cover image'),
+    coverImg, coverMsg, coverDetails, h('div', { class: 'actions' }, chooseBtn, removeCover), coverFile);
+
   // ---- server-side messages (400 invalid_doc / invalid_slug)
   const problems = h('div', { class: 'problems', role: 'alert', hidden: true });
   function showProblems(messages) {
@@ -147,14 +186,15 @@ export function createFields({ form, slug, published, liveSlug, onChange }) {
         title: title.value, description: summary.value, date: date.value, author: author.value, tags: [...tags],
         takeaways: [...pointsList.querySelectorAll('input')].map((i) => i.value)
       },
-      slug: slugInput.value.trim()
+      slug: slugInput.value.trim(),
+      cover: coverValue(pending, coverAlt.value)
     };
   }
 
   /** Locks every field (after a conflict). */
   function setDisabled(flag) {
-    for (const el of [...main.querySelectorAll('input,textarea,select,button'), ...side.querySelectorAll('input,textarea,select,button')]) el.disabled = flag;
+    for (const el of [...main.querySelectorAll('input,textarea,select,button'), ...side.querySelectorAll('input,textarea,select,button'), ...coverField.querySelectorAll('input,button')]) el.disabled = flag;
   }
 
-  return { main, side, read, setAuthors, showProblems, showSlugError, setDisabled, focusTitle: () => title.focus() };
+  return { main, side, cover: coverField, read, setAuthors, showProblems, showSlugError, setDisabled, focusTitle: () => title.focus() };
 }

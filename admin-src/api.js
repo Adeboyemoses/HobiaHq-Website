@@ -25,6 +25,16 @@ export async function api(path, { method = 'GET', body, quiet401 = false } = {})
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
+  return send(path, init, quiet401);
+}
+
+/** Uploads one processed image (the raw bytes, not JSON). Resolves { ok, key, url }; throws ApiError like api(). */
+export function uploadImage(blob, { quiet401 = false } = {}) {
+  const headers = { 'X-Hobia-Admin': '1', Accept: 'application/json', 'Content-Type': blob.type };
+  return send('/api/admin/media', { method: 'POST', headers, body: blob, credentials: 'same-origin' }, quiet401);
+}
+
+async function send(path, init, quiet401) {
   let res;
   try {
     res = await fetch(path, init);

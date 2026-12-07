@@ -23,6 +23,9 @@ export const MESSAGES = {
   blocked: 'Fix the items marked as blocking, then publish.',
   invalid_at: 'That publish time is not valid.',
   scheduled_live: 'A live article cannot be scheduled. Publish it now instead.',
+  too_large: 'That photo is too large. Please choose one under 5 MB.',
+  bad_type: 'Please choose a JPEG, PNG or WebP photo.',
+  type_mismatch: 'That file is not the kind of photo it says it is. Please choose a different JPEG, PNG or WebP photo.',
   live: 'Unpublish the article before deleting it.'
 };
 

@@ -233,3 +233,16 @@ img.ProseMirror-separator{display:inline!important;border:none!important;margin:
   .preview{width:100vw;height:100vh;border-radius:0}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}.btn:hover{transform:none}}
+
+/* modal dialogs: cover photo and inline picture */
+.modal{width:min(560px,calc(100vw - 24px));max-height:calc(100vh - 24px);padding:0;border:0;border-radius:16px;background:var(--white);color:var(--ink);overflow:auto}
+.modal--wide{width:min(900px,calc(100vw - 24px))}
+.modal::backdrop{background:rgba(4,21,29,.6)}
+.modal__body{display:grid;gap:14px;padding:22px}
+.modal__body h2{margin:0}
+.crop{background:var(--paper);border-radius:10px;overflow:hidden}
+.crop__frame{display:block;width:100%;height:auto;cursor:grab;touch-action:none;border-radius:10px}
+.crop__frame:active{cursor:grabbing}
+.crop__frame:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+.cover{gap:10px}
+.cover__img{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--line);background:var(--paper)}

@@ -6,6 +6,10 @@
 import { h } from '../lib/dom.js';
 import { normalizeLink } from '../lib/links.js';
 import { rovingIndex } from '../lib/roving.js';
+import { errorMessage } from '../lib/errors.js';
+import { isAcceptedType, mediaPath, TYPE_MESSAGE } from '../lib/imagemath.js';
+import { processImageWithSize, ImageError } from './images.js';
+import { openModal } from './dialog.js';
 
 const ITEMS = [
   { id: 'h2', text: 'H2', label: 'Heading 2', run: (c) => c.toggleHeading({ level: 2 }), active: (e) => e.isActive('heading', { level: 2 }) },
@@ -17,10 +21,10 @@ const ITEMS = [
   { id: 'quote', text: 'Quote', label: 'Quote', run: (c) => c.toggleBlockquote(), active: (e) => e.isActive('blockquote') },
   { id: 'link', text: 'Link', label: 'Link', keys: 'Ctrl+K', active: (e) => e.isActive('link') },
   { id: 'hr', text: 'Divider', label: 'Divider', run: (c) => c.setHorizontalRule() },
-  { id: 'image', text: 'Image', label: 'Image (coming soon)', soon: true }
+  { id: 'image', text: 'Image', label: 'Image' }
 ];
 
-export function createToolbar({ getEditor, surfaceId }) {
+export function createToolbar({ getEditor, surfaceId, upload }) {
   const buttons = [];
   let focusIndex = 0;
 
@@ -74,9 +78,64 @@ export function createToolbar({ getEditor, surfaceId }) {
     ed.view.focus();
   }
 
+  /* Insert a picture: choose a photo, describe it (required), add a caption (optional). Nothing is inserted until the upload succeeds. */
+  function openImageDialog() {
+    const ed = getEditor();
+    const file = h('input', { id: 'img-file', type: 'file', accept: 'image/jpeg,image/png,image/webp', 'aria-describedby': 'img-file-help' });
+    const alt = h('input', { id: 'img-alt', type: 'text', maxlength: '300', autocomplete: 'off', required: true, 'aria-describedby': 'img-alt-help' });
+    const caption = h('input', { id: 'img-caption', type: 'text', maxlength: '300', autocomplete: 'off' });
+    const status = h('p', { class: 'status', role: 'status', 'aria-live': 'polite' });
+    const insert = h('button', { class: 'btn btn--green', type: 'button' }, 'Insert picture');
+    const cancel = h('button', { class: 'btn btn--ghost', type: 'button' }, 'Cancel');
+    const fail = (msg, focus) => { status.className = 'status status--err'; status.textContent = msg; focus?.focus(); };
+    let modal = null;
+    let busy = false;
+
+    cancel.addEventListener('click', () => modal.close());
+    insert.addEventListener('click', async () => {
+      if (busy) return;
+      const photo = file.files[0];
+      if (!photo) return fail('Choose a photo first.', file);
+      if (!isAcceptedType(photo.type)) return fail(TYPE_MESSAGE, file);
+      if (!alt.value.trim()) return fail('Describe the picture for people who cannot see it.', alt);
+      busy = true;
+      insert.disabled = true;
+      status.className = 'status';
+      status.textContent = 'Preparing and uploading the photo.';
+      try {
+        const { blob, width, height } = await processImageWithSize(photo);
+        const res = await upload(blob);
+        if (modal.closed) return;
+        const src = mediaPath(res.key, width, height);
+        const title = caption.value.trim();
+        modal.close();
+        ed.chain().focus().setImage({ src, alt: alt.value.trim(), title: title || null }).run();
+      } catch (err) {
+        if (modal.closed) return;
+        busy = false;
+        insert.disabled = false;
+        fail(err instanceof ImageError ? err.message : errorMessage(err), insert);
+      }
+    });
+    const field = (control, label, id, help) => h('div', { class: 'field' }, h('label', { for: id }, label), control, help);
+
+    modal = openModal({
+      title: 'Insert a picture',
+      returnFocus: { focus: () => ed.view.focus() },
+      content: h('div', { class: 'stack-sm' },
+        field(file, 'Photo', 'img-file', h('p', { id: 'img-file-help', class: 'hint' }, 'JPEG, PNG or WebP, up to 5 MB. Large photos are shrunk for you.')),
+        field(alt, 'Description (required)', 'img-alt', h('p', { id: 'img-alt-help', class: 'hint' }, 'Say what the picture shows, for people who cannot see it.')),
+        field(caption, 'Caption (optional)', 'img-caption'),
+        status,
+        h('div', { class: 'actions' }, insert, cancel))
+    });
+    file.focus();
+  }
+
   function press(item) {
     if (item.soon) return;
     if (item.id === 'link') { openLink(); return; }
+    if (item.id === 'image') { openImageDialog(); return; }
     item.run(getEditor().chain().focus()).run();
   }
 

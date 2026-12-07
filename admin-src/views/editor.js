@@ -10,7 +10,7 @@
  * response (network error) is checked against the server before deciding saved, unsaved or conflict; a
  * conflict locks the editor and shows the unsaved version to copy before any reload.
  */
-import { api } from '../api.js';
+import { api, uploadImage } from '../api.js';
 import { errorMessage } from '../lib/errors.js';
 import { h, mount, statusLine } from '../lib/dom.js';
 import { articleApi } from '../lib/ids.js';
@@ -66,16 +66,18 @@ export async function renderEditor(main, ctx, id) {
   let panelTimer = null;
 
   /* api() for this view: a 401 keeps the editor mounted, asks for sign-in over it, then retries once. */
-  async function call(path, opts = {}) {
+  async function withReauth(run) {
     try {
-      return await api(path, { ...opts, quiet401: true });
+      return await run();
     } catch (err) {
       if (err.status !== 401 || !ctx.alive()) throw err;
       status.show('Your session has ended. Sign in again to keep saving. Your changes are still here.', 'err');
       await ctx.reauth();
-      return api(path, { ...opts, quiet401: true });
+      return run();
     }
   }
+  const call = (path, opts = {}) => withReauth(() => api(path, { ...opts, quiet401: true }));
+  const upload = (blob) => withReauth(() => uploadImage(blob, { quiet401: true }));
 
   // ---- building blocks
   const status = statusLine();
@@ -88,11 +90,12 @@ export async function renderEditor(main, ctx, id) {
     form: formFromDoc(base), slug: article.slug,
     published: article.published_at != null || article.live != null,
     liveSlug: article.live?.slug || null,
+    cover: base.cover || null, upload,
     onChange
   });
 
   const surface = h('div', { class: 'editor__body', id: 'body-surface' });
-  const toolbar = createToolbar({ getEditor: () => editor, surfaceId: 'body-editor' });
+  const toolbar = createToolbar({ getEditor: () => editor, surfaceId: 'body-editor', upload });
   const editor = createBodyEditor({
     element: surface, markdown: base.body || '', label: 'Article body',
     onUpdate: () => onChange(),
@@ -103,8 +106,8 @@ export async function renderEditor(main, ctx, id) {
   toolbar.update(editor);
 
   const current = () => {
-    const { form, slug } = fields.read();
-    return { doc: docFromForm(base, form, getMarkdown(editor)), slug };
+    const { form, slug, cover } = fields.read();
+    return { doc: docFromForm({ ...base, cover }, form, getMarkdown(editor)), slug };
   };
   savedSnap = JSON.stringify(current());
 
@@ -359,10 +362,6 @@ export async function renderEditor(main, ctx, id) {
   });
 
   // ---- layout
-  const coverNote = base.cover
-    ? h('p', { class: 'hint' }, 'Cover image set. Alt text: ', h('span', null, base.cover.alt || '(none)'))
-    : h('p', { class: 'hint' }, 'No cover image yet. Cover upload is coming soon; an article needs one to publish.');
-
   mount(main,
     h('div', { class: 'pagehead editor-head' },
       h('div', null, h('p', { class: 'crumb' }, h('a', { href: '#/' }, 'Articles')), h('h1', { tabindex: '-1' }, 'Edit article')),
@@ -387,7 +386,7 @@ export async function renderEditor(main, ctx, id) {
       h('section', { class: 'panel stack-sm', 'aria-labelledby': 'det-h' },
         h('h2', { id: 'det-h' }, 'Details'),
         fields.side,
-        h('div', { class: 'field' }, h('p', { class: 'label' }, 'Cover image'), coverNote)))));
+        fields.cover))));
 
   refreshPanel();
 
