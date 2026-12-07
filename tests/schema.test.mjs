@@ -19,5 +19,5 @@ test('articles.slug is unique', async () => {
       .bind(crypto.randomUUID())
       .run();
   assert.equal((await ins()).success, true);
-  await assert.rejects(ins());
+  await assert.rejects(ins(), /UNIQUE/);
 });
