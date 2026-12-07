@@ -37,3 +37,16 @@ test('restoredMatches: a lost restore answer counts only when the server now hol
   assert.equal(restoredMatches({ working: { ...doc, title: 'B' }, updated_at: 6 }, doc, 5), false, 'someone else changed it');
   assert.equal(restoredMatches(null, doc, 5), false);
 });
+
+test('hasUnpublishedChanges: ignores slug/updated and absent-vs-default optional keys, sees real differences', async () => {
+  const { hasUnpublishedChanges } = await import('../admin-src/lib/history.js');
+  const working = { title: 'T', description: 'd', date: '2026-01-01', author: 'Ed', tags: [], takeaways: [], body: 'b', cover: null, canonical: null, noindex: false };
+  const live = { ...working, slug: 's', updated: '2026-01-02' };
+  assert.equal(hasUnpublishedChanges(live, working), false);
+  const sparse = { title: 'T', description: 'd', date: '2026-01-01', author: 'Ed', body: 'b', slug: 's', updated: 'x' };   // optional keys absent
+  assert.equal(hasUnpublishedChanges(sparse, working), false);
+  assert.equal(hasUnpublishedChanges(live, { ...working, noindex: true }), true);
+  assert.equal(hasUnpublishedChanges(live, { ...working, body: 'other' }), true);
+  assert.equal(hasUnpublishedChanges(live, { ...working, cover: { key: 'k', alt: 'a', width: 1, height: 1 } }), true);
+  assert.equal(hasUnpublishedChanges(null, working), false, 'a draft with no live copy has nothing to compare');
+});

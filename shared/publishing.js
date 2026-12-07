@@ -101,19 +101,33 @@ export async function unpublishArticle(env, id, editor) {
   throw new ConflictError();
 }
 
-/** Loads a saved version into the working copy only. Null when the article or version is missing. */
-export async function restoreVersion(env, id, versionId, editor, expectedUpdatedAt) {
+/**
+ * Loads a saved version into the working copy only. Null when the article or version is missing.
+ * keepCurrent: first keep the current working copy as a 'manual' version (skipped when the newest version already is
+ * it). The target doc is read before anything is written and applied from that read, so pruning the oldest version in
+ * the same batch can never lose it. All in one guarded batch: a stale token writes nothing.
+ */
+export async function restoreVersion(env, id, versionId, editor, expectedUpdatedAt, { keepCurrent = false } = {}) {
   const sid = String(id);
-  const row = await env.DB.prepare('SELECT updated_at FROM articles WHERE id = ?').bind(sid).first();
+  const row = await env.DB.prepare('SELECT updated_at, working FROM articles WHERE id = ?').bind(sid).first();
   if (!row) return null;
   const vid = Number(versionId);
   if (!Number.isInteger(vid)) return null;
   const v = await env.DB.prepare('SELECT doc FROM article_versions WHERE article_id = ? AND id = ?').bind(sid, vid).first();
   if (!v) return null;
   if (expectedUpdatedAt !== row.updated_at) throw new ConflictError();
-  const out = await env.DB.prepare('UPDATE articles SET working = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at = ?')
-    .bind(v.doc, nextStamp(row.updated_at), editor.email, sid, expectedUpdatedAt).run();
-  if (!out.meta?.changes) throw new ConflictError();
+  const stmts = [];
+  if (keepCurrent) {
+    const newest = await env.DB.prepare('SELECT doc FROM article_versions WHERE article_id = ? ORDER BY id DESC LIMIT 1').bind(sid).first();
+    if (!newest || newest.doc !== row.working) stmts.push(
+      env.DB.prepare('INSERT INTO article_versions (article_id, doc, kind, created_at, created_by) SELECT ?1, ?3, \'manual\', ?4, ?5 WHERE EXISTS (SELECT 1 FROM articles WHERE id = ?1 AND updated_at = ?2)')
+        .bind(sid, expectedUpdatedAt, row.working, Date.now(), editor.email),
+      pruneStatement(env, id));
+  }
+  stmts.push(env.DB.prepare('UPDATE articles SET working = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at = ?')
+    .bind(v.doc, nextStamp(row.updated_at), editor.email, sid, expectedUpdatedAt));
+  const out = await env.DB.batch(stmts);
+  if (!out.at(-1).meta?.changes) throw new ConflictError();
   return getArticle(env, id);
 }
 

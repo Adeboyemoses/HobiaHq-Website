@@ -24,6 +24,7 @@ import { openModal } from './dialog.js';
  */
 export function createHistory({ id, call, timeZone, getSlug, previewDocument, locked, onRestore }) {
   let modal = null;
+  let sync = null;   // re-reads the conflict lock while the dialog is open
 
   function open(returnFocus) {
     if (modal && !modal.closed) return;
@@ -47,7 +48,15 @@ export function createHistory({ id, call, timeZone, getSlug, previewDocument, lo
     let seq = 0;             // a later choice cancels an earlier one still loading
     let busy = false;
 
-    const setRestorable = () => { restore.disabled = busy || !chosen || locked(); };
+    const setRestorable = () => { restore.disabled = busy || !chosen || locked(); closeBtn.disabled = busy; };
+    sync = () => {
+      if (modal.closed) return;
+      lockedNote.hidden = !locked();
+      setRestorable();
+      if (locked()) note.show('Restore is off: someone else changed this article. Close this and copy your changes.', 'err');
+    };
+    // While a restore is running, Escape and Close do nothing, so a failure is always shown here.
+    modal.dialog.addEventListener('cancel', (e) => { if (busy) e.preventDefault(); });
 
     async function choose(row, button) {
       const mine = ++seq;
@@ -77,7 +86,7 @@ export function createHistory({ id, call, timeZone, getSlug, previewDocument, lo
         h('dt', null, 'Version'), h('dd', null, `${row.label}, ${row.when}, ${row.who}`),
         h('dt', null, 'Title'), h('dd', null, String(doc.title ?? '')),
         h('dt', null, 'Summary'), h('dd', null, String(doc.description ?? '')),
-        h('dt', null, 'Topics'), h('dd', null, (doc.tags || []).join(', ') || 'None'));
+        h('dt', null, 'Topics'), h('dd', null, (Array.isArray(doc.tags) ? doc.tags : []).join(', ') || 'None'));
       const bodyBox = h('div', null, h('p', { class: 'muted' }, 'Rendering the article.'));
       mount(preview, summary, h('h4', null, 'Article body'), bodyBox);
       try {
@@ -95,7 +104,8 @@ export function createHistory({ id, call, timeZone, getSlug, previewDocument, lo
     }
 
     restore.addEventListener('click', async () => {
-      if (!chosen || busy || locked()) return;
+      if (locked()) { sync(); return; }
+      if (!chosen || busy) return;
       busy = true;
       setRestorable();
       note.show('Saving your current text, then restoring...');
@@ -116,7 +126,8 @@ export function createHistory({ id, call, timeZone, getSlug, previewDocument, lo
           h('strong', null, row.label), h('span', null, row.when), h('span', { class: 'muted' }, row.who));
         return h('li', null, btn);
       })));
-      listBox.querySelector('button')?.focus();
+      const a = document.activeElement;
+      if (a === modal.dialog || a === closeBtn) listBox.querySelector('button')?.focus();
     }).catch((err) => {
       if (modal.closed) return;
       mount(listBox, h('p', { class: 'status status--err', role: 'alert' }, `Could not load the history: ${errorMessage(err)}`));
@@ -125,5 +136,5 @@ export function createHistory({ id, call, timeZone, getSlug, previewDocument, lo
     closeBtn.focus();
   }
 
-  return { open, close: () => modal?.close() };
+  return { open, close: () => modal?.close(), refresh: () => sync?.() };
 }

@@ -16,6 +16,15 @@ export function versionRows(versions, timeZone, now = Date.now()) {
   }));
 }
 
+/** A live copy is the doc plus the address and date it went live; optional keys may be absent on either side. */
+const normDoc = (d) => ({
+  title: d?.title ?? '', description: d?.description ?? '', date: d?.date ?? '', author: d?.author ?? '',
+  tags: d?.tags ?? [], takeaways: d?.takeaways ?? [], body: d?.body ?? '', cover: d?.cover ?? null,
+  canonical: d?.canonical ?? null, noindex: Boolean(d?.noindex)
+});
+/** True when the draft differs from the live copy in anything that would change the site. */
+export const hasUnpublishedChanges = (live, working) => Boolean(live) && stableJson(normDoc(live)) !== stableJson(normDoc(working));
+
 /**
  * A restore whose answer was lost: did it land? Only when the server's token moved on from the one we sent AND its
  * working copy is exactly the version's doc. Anything else is "not restored" or "someone else changed it".

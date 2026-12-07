@@ -17,8 +17,8 @@ import { articleApi } from '../lib/ids.js';
 import { scheduleAt, formatScheduled, toLocalInputs, stillSchedulable, SCHEDULE_PASSED_MESSAGE } from '../lib/time.js';
 import { formFromDoc, docFromForm, sendableDoc } from '../lib/doc.js';
 import { initialSave, reduceSave, saveStatus } from '../lib/savestate.js';
-import { reconcileLostSave, unsavedText, stableJson } from '../lib/recover.js';
-import { restoredMatches } from '../lib/history.js';
+import { reconcileLostSave, unsavedText } from '../lib/recover.js';
+import { restoredMatches, hasUnpublishedChanges } from '../lib/history.js';
 import { checklist, validateCanonical } from '../../shared/article-rules.js';
 import { createBodyEditor, getMarkdown } from '../editor/tiptap.js';
 import { createToolbar } from '../editor/toolbar.js';
@@ -29,8 +29,6 @@ import { createHistory } from '../editor/history.js';
 const AUTOSAVE_MS = 2000;
 const LOCKED_RESTORE = 'Someone else changed this article. Close this and copy your changes.';
 const TIME_ZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } })();
-// A live copy is the doc plus the address and the date it went live; the draft has neither of those.
-const liveDoc = ({ slug, updated, ...doc }) => doc;
 const STATUS = { draft: 'Draft', scheduled: 'Scheduled', live: 'Live' };
 
 const DEPLOY_NOTE = {
@@ -100,6 +98,7 @@ export async function renderEditor(main, ctx, id) {
   const conflictBox = h('section', { class: 'panel conflict', hidden: true, 'aria-labelledby': 'conflict-h' });
   const saveBtn = h('button', { class: 'btn btn--green', type: 'button', onclick: () => saveNow() }, 'Save');
   const previewBtn = h('button', { class: 'btn btn--ghost', type: 'button', onclick: () => openPreview() }, 'Preview');
+  let historyView = null;
   const historyBtn = h('button', { class: 'btn btn--ghost', type: 'button', onclick: () => historyView.open(historyBtn) }, 'History');
 
   const fields = createFields({
@@ -170,7 +169,7 @@ export async function renderEditor(main, ctx, id) {
       const path = `/insights/${article.live.slug}/`;
       mount(liveLine, 'On the site at ', h('a', { href: path, target: '_blank', rel: 'noopener' }, path));
     } else mount(liveLine, 'Not on the site.');
-    changesLine.hidden = !(article.live && stableJson(liveDoc(article.live)) !== stableJson(article.working));
+    changesLine.hidden = !hasUnpublishedChanges(article.live, article.working);
     const { doc, slug } = current();
     seo.update({ title: doc.title, description: doc.description, slug, cover: doc.cover });
     const { blocking, warnings } = checklist(doc);
@@ -214,6 +213,7 @@ export async function renderEditor(main, ctx, id) {
 
   function enterConflict() {
     dispatch({ type: 'conflict' });
+    historyView?.refresh();
     editor.setEditable(false);
     fields.setDisabled(true);
     seo.setDisabled(true);
@@ -445,7 +445,7 @@ export async function renderEditor(main, ctx, id) {
 
   // ---- version history: restore
   const RESTORE_NOT_DONE = 'Not restored. Nothing was changed.';
-  const historyView = createHistory({
+  historyView = createHistory({
     id, call, timeZone: TIME_ZONE, previewDocument, locked: () => save.conflict,
     getSlug: () => fields.read().slug,
     onRestore: (versionId, versionDoc) => enqueue(async () => {
@@ -453,12 +453,13 @@ export async function renderEditor(main, ctx, id) {
       if (save.conflict) return { ok: false, message: `${RESTORE_NOT_DONE} ${LOCKED_RESTORE}` };
       // A typed address that is not valid is never saved, so restoring would silently throw it away.
       if (canonicalBad()) return { ok: false, message: `${RESTORE_NOT_DONE} The original address must start with https:// (or be empty) first; fix it, then restore.` };
-      // Always a version, even when nothing is unsaved: autosaves leave no version, so this is what makes the current text recoverable.
-      if (!(await doSave(true))) return { ok: false, message: save.conflict ? `${RESTORE_NOT_DONE} ${LOCKED_RESTORE}` : `${RESTORE_NOT_DONE} Your current text could not be saved first, and restoring would replace it.` };
+      // Unsaved edits are saved first. The server then keeps the saved text as a version (unless the newest version
+      // already is it) in the same batch as the restore, so pruning the oldest version cannot lose the target.
+      if ((save.dirty || JSON.stringify(current()) !== savedSnap) && !(await doSave(false))) return { ok: false, message: save.conflict ? `${RESTORE_NOT_DONE} ${LOCKED_RESTORE}` : `${RESTORE_NOT_DONE} Your current text could not be saved first, and restoring would replace it.` };
       const sentToken = save.token;
       let restored;
       try {
-        ({ article: restored } = await call(articleApi(id, 'restore'), { method: 'POST', body: { versionId, expectedUpdatedAt: sentToken } }));
+        ({ article: restored } = await call(articleApi(id, 'restore'), { method: 'POST', body: { versionId, expectedUpdatedAt: sentToken, keepCurrent: true } }));
       } catch (err) {
         if (err.status === 409 && err.code === 'conflict') { enterConflict(); return { ok: false, message: `${RESTORE_NOT_DONE} ${LOCKED_RESTORE}` }; }
         if (err.status === 404) return { ok: false, message: 'That version is no longer available. Older versions are removed after the last 30.' };
@@ -525,7 +526,7 @@ export async function renderEditor(main, ctx, id) {
       seo.element)));
 
   refreshPanel();
-  if (handed) pubStatus.show('Restored. Publish to make it live.', 'ok');
+  if (handed) { pubStatus.show('Restored. Publish to make it live.', 'ok'); main.querySelector('h1')?.focus(); }
 
   // Author choices: everyone on the editors list plus Hobia. A failure keeps the current value only.
   call('/api/admin/editors').then(({ editors }) => { if (ctx.alive()) fields.setAuthors(editors); }).catch(() => {});

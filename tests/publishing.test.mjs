@@ -581,3 +581,41 @@ test('restoring a version of another article is refused (404), and changes nothi
   assert.equal(res.status, 404);
   assert.equal((await getArticle(env, a.id)).updated_at, pa.updated_at);
 });
+
+test('restore with keepCurrent at exactly 30 versions: the OLDEST version still restores, current text is kept as a newer version', async () => {
+  const env = env0();
+  let a = await createArticle(env, ED, { title: 'A' });
+  for (let i = 0; i < 30; i++) {
+    a = await saveArticle(env, a.id, { doc: doc({ title: 'v' + i }), slug: a.slug, expectedUpdatedAt: a.updated_at, editor: ED, makeVersion: true });
+  }
+  a = await save(env, a, { title: 'autosaved only' });           // working differs from the newest version
+  const before = await listVersions(env, a.id);
+  assert.equal(before.length, 30);
+  const oldest = before.at(-1);
+  const r = await restoreVersion(env, a.id, oldest.id, ED, a.updated_at, { keepCurrent: true });
+  assert.equal(r.working.title, 'v0', 'working == the oldest version doc');
+  const after = await listVersions(env, a.id);
+  assert.equal(after.length, 30);
+  assert.ok(!after.some((v) => v.id === oldest.id), 'the oldest was pruned, after being read');
+  assert.equal(after[0].kind, 'manual');
+  const kept = await (await import('../shared/articles.js')).getVersion(env, a.id, after[0].id);
+  assert.equal(kept.title, 'autosaved only', 'the pre-restore text is the newest version');
+});
+
+test('restore with keepCurrent adds no version when the working copy is already the newest version; a stale token writes nothing', async () => {
+  const env = env0();
+  let a = await createArticle(env, ED, { title: 'A' });
+  for (let i = 0; i < 3; i++) a = await saveArticle(env, a.id, { doc: doc({ title: 'v' + i }), slug: a.slug, expectedUpdatedAt: a.updated_at, editor: ED, makeVersion: true });
+  const vs = await listVersions(env, a.id);
+  const r = await restoreVersion(env, a.id, vs.at(-1).id, ED, a.updated_at, { keepCurrent: true });
+  assert.equal(r.working.title, 'v0');
+  assert.equal((await listVersions(env, a.id)).length, 3, 'no extra version');
+  // Now working (v0) differs from the newest (v2): a stale token must not add the version.
+  await assert.rejects(restoreVersion(env, a.id, vs[0].id, ED, a.updated_at, { keepCurrent: true }), ConflictError);
+  assert.equal((await listVersions(env, a.id)).length, 3);
+  assert.equal((await getArticle(env, a.id)).working.title, 'v0');
+  // Without a stale token it keeps v0 as a version.
+  const r2 = await restoreVersion(env, a.id, vs[0].id, ED, r.updated_at, { keepCurrent: true });
+  assert.equal(r2.working.title, 'v2');
+  assert.equal((await listVersions(env, a.id)).length, 4);
+});
