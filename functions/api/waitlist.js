@@ -109,8 +109,10 @@ export async function onRequestPost(context) {
         { method: 'POST', body: form });
       outcome = await res.json();
     } catch (err) {
+      // Fail closed. Letting everything through whenever Cloudflare is unreachable would
+      // let a bot turn that outage into an open door.
       console.error('turnstile unreachable', err);
-      outcome = { success: true, note: 'verification_unreachable' };
+      return json({ ok: false, error: 'challenge_unavailable' }, 503);
     }
     if (!outcome.success) {
       console.warn('turnstile rejected', outcome['error-codes']);
