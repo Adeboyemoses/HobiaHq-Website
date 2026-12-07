@@ -76,24 +76,27 @@ export async function saveArticle(env, id, { doc, slug, expectedUpdatedAt, edito
   const stamp = nextStamp(row.updated_at);
   const json = JSON.stringify(pickDoc(doc));
   const by = editor.email;
-  // One batch (one transaction): the guarded update, the version for it, and the prune. A lost race writes nothing.
-  const stmts = [
-    // The NOT EXISTS closes the race where another article publishes under this slug between the check and the write.
-    env.DB.prepare(`UPDATE articles SET slug = ?1, working = ?2, updated_at = ?3, updated_by = ?4 WHERE id = ?5 AND updated_at = ?6
-      AND NOT EXISTS (SELECT 1 FROM articles WHERE json_extract(live, '$.slug') = ?1 AND id != ?5)`)
-      .bind(slug, json, stamp, by, String(id), expectedUpdatedAt)
-  ];
+  // One batch (one transaction): the version and prune first, then the guarded update last. The version is guarded on
+  // the token this request read (the update bumps it, so an old token never matches twice, even within a millisecond)
+  // and on the same slug condition as the update, so a lost race writes nothing.
+  // The NOT EXISTS closes the race where another article publishes under this slug between the check and the write.
+  const free = "NOT EXISTS (SELECT 1 FROM articles WHERE json_extract(live, '$.slug') = ?1 AND id != ?5)";
+  const stmts = [];
   if (makeVersion) stmts.push(
-    env.DB.prepare('INSERT INTO article_versions (article_id, doc, kind, created_at, created_by) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM articles WHERE id = ?1 AND updated_at = ?6)')
-      .bind(String(id), json, 'manual', Date.now(), by, stamp),
+    env.DB.prepare(`INSERT INTO article_versions (article_id, doc, kind, created_at, created_by) SELECT ?5, ?2, 'manual', ?3, ?4
+      WHERE EXISTS (SELECT 1 FROM articles WHERE id = ?5 AND updated_at = ?6) AND ${free}`)
+      .bind(slug, json, Date.now(), by, String(id), expectedUpdatedAt),
     pruneStatement(env, id)
   );
+  stmts.push(
+    env.DB.prepare(`UPDATE articles SET slug = ?1, working = ?2, updated_at = ?3, updated_by = ?4 WHERE id = ?5 AND updated_at = ?6 AND ${free}`)
+      .bind(slug, json, stamp, by, String(id), expectedUpdatedAt));
   let out;
   try { out = await env.DB.batch(stmts); } catch (e) {
     if (/UNIQUE/i.test(String(e?.message))) throw new SlugError('Another article already uses that address.');
     throw e;
   }
-  if (!out[0].meta?.changes) {
+  if (!out.at(-1).meta?.changes) {
     if (await slugTaken(env, slug, id)) throw new SlugError('Another article already uses that address.');
     throw new ConflictError();
   }

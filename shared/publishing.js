@@ -17,7 +17,6 @@ export const articlePath = (slug) => `/insights/${slug}/`;
 // Statements that depend on the article update are guarded on the token the request read (?2) and run before it.
 // Every writer bumps the token, so an old token can never match again: a lost race writes nothing.
 // (Guarding on the new stamp would not be safe: two writers in the same millisecond compute the same stamp.)
-const GUARD = 'EXISTS (SELECT 1 FROM articles WHERE id = ?1 AND updated_at = ?2)';
 
 /**
  * Copies the working copy to the live copy and records a 'publish' version.
@@ -36,8 +35,8 @@ export async function publishArticle(env, id, editor, { at, expectedUpdatedAt } 
   }
   const scheduled = when > now;
   // Scheduling would replace the public copy and drop the article from the site until its time; refuse instead.
-  const isPublic = row.status === 'live' || (row.status === 'scheduled' && row.publish_at <= now);
-  if (scheduled && isPublic) throw new ScheduleLiveError();
+  const wasPublic = row.status === 'live' || (row.status === 'scheduled' && row.publish_at <= now);
+  if (scheduled && wasPublic) throw new ScheduleLiveError();
 
   const working = JSON.parse(row.working);
   const { blocking } = checklist(working);
@@ -46,11 +45,16 @@ export async function publishArticle(env, id, editor, { at, expectedUpdatedAt } 
   const goesPublic = scheduled ? when : now;
   const live = { ...working, slug: row.slug, updated: new Date(goesPublic).toISOString().slice(0, 10) };
   const oldSlug = row.live ? JSON.parse(row.live).slug : null;
-  const moved = Boolean(oldSlug) && oldSlug !== row.slug;
+  // Only an address that was public gets a redirect; a never-public (scheduled, not due) one is not revealed.
+  const moved = wasPublic && Boolean(oldSlug) && oldSlug !== row.slug;
   const oldPath = moved ? articlePath(oldSlug) : null, newPath = articlePath(row.slug);
   const stamp = nextStamp(row.updated_at);
   const by = editor.email;
   const sid = String(id);
+  // Scheduling must not move an article that became due (and may have been exported) after it was read.
+  // Checked at write time with the real clock; the value is an integer we computed, so it is inlined.
+  const notDue = scheduled ? ` AND NOT (status = 'scheduled' AND publish_at <= ${Math.trunc(Math.max(now, Date.now()))})` : '';
+  const GUARD = `EXISTS (SELECT 1 FROM articles WHERE id = ?1 AND updated_at = ?2${notDue})`;
 
   const stmts = [
     env.DB.prepare(`INSERT INTO article_versions (article_id, doc, kind, created_at, created_by) SELECT ?1, ?3, 'publish', ?4, ?5 WHERE ${GUARD}`)
@@ -67,7 +71,9 @@ export async function publishArticle(env, id, editor, { at, expectedUpdatedAt } 
       .bind(sid, row.updated_at, oldPath, newPath));
   // The article update runs last: until then the old token still marks this request as current.
   stmts.push(
-    env.DB.prepare('UPDATE articles SET status = ?, live = ?, publish_at = ?, published_at = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at = ?')
+    // published_at is the first public publish: set once, never overwritten.
+    env.DB.prepare(`UPDATE articles SET status = ?, live = ?, publish_at = ?, published_at = COALESCE(published_at, ?), updated_at = ?, updated_by = ?
+      WHERE id = ? AND updated_at = ?${notDue}`)
       .bind(scheduled ? 'scheduled' : 'live', JSON.stringify(live), scheduled ? when : null, scheduled ? null : now, stamp, by, sid, row.updated_at));
 
   const out = await env.DB.batch(stmts);
@@ -79,8 +85,9 @@ export async function publishArticle(env, id, editor, { at, expectedUpdatedAt } 
 export async function unpublishArticle(env, id, editor) {
   const sid = String(id);
   for (let attempt = 0; attempt < 3; attempt++) {
-    const row = await env.DB.prepare('SELECT updated_at FROM articles WHERE id = ?').bind(sid).first();
+    const row = await env.DB.prepare('SELECT status, live, updated_at FROM articles WHERE id = ?').bind(sid).first();
     if (!row) return null;
+    if (row.status === 'draft' && row.live === null) return getArticle(env, id); // nothing to take down
     const stamp = nextStamp(row.updated_at);
     // The redirect delete reads the live slug from the same unchanged row the update is guarded on.
     const out = await env.DB.batch([
@@ -121,18 +128,21 @@ export async function buildExport(env, now = new Date()) {
   ).bind(ms).all();
   const articles = results.map((r) => JSON.parse(r.live))
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  // Only redirects to an exported article: never reveal an upcoming address or redirect to a 404.
+  const paths = new Set(articles.map((a) => articlePath(a.slug)));
   const { results: rs } = await env.DB.prepare('SELECT from_path, to_path FROM redirects ORDER BY from_path').all();
-  return { generated_at: ms, articles, redirects: rs.map((r) => ({ from: r.from_path, to: r.to_path })) };
+  return { generated_at: ms, articles, redirects: rs.filter((r) => paths.has(r.to_path)).map((r) => ({ from: r.from_path, to: r.to_path })) };
 }
 
 /**
- * After a deploy: marks scheduled articles live when due by both now and asOf (the export's generated_at),
+ * After a deploy: marks scheduled articles live when due by both now and asOf (the export's generated_at, required),
  * so nothing that became due after the build started is marked live. Also clears expired sign-in rows.
  */
-export async function markDeployed(env, now = Date.now(), asOf) {
-  const cutoff = Number.isFinite(asOf) ? Math.min(now, asOf) : now;
+export async function markDeployed(env, now, asOf) {
+  if (!Number.isFinite(now) || !Number.isFinite(asOf)) throw new TypeError('markDeployed needs now and asOf (epoch ms).');
+  const cutoff = Math.min(now, asOf);
   const out = await env.DB.batch([
-    env.DB.prepare("UPDATE articles SET status = 'live', published_at = publish_at, publish_at = NULL WHERE status = 'scheduled' AND publish_at <= ?").bind(cutoff),
+    env.DB.prepare("UPDATE articles SET status = 'live', published_at = COALESCE(published_at, publish_at), publish_at = NULL WHERE status = 'scheduled' AND publish_at <= ?").bind(cutoff),
     env.DB.prepare('DELETE FROM rate_limits WHERE reset_at <= ?').bind(now),
     env.DB.prepare('DELETE FROM login_codes WHERE expires_at <= ?').bind(now),
     env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(now)
