@@ -29,6 +29,17 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Check wrangler.toml is filled in
+        shell: bash
+        run: |
+          if grep -n 'REPLACE_WITH' wrangler.toml; then
+            echo "::error::wrangler.toml still has REPLACE_WITH placeholders. Fill in database_id (and the WAITLIST_KV id) and commit it. See README, cutover step 4."
+            exit 1
+          fi
+          if ! grep -qE '^\[\[kv_namespaces\]\]' wrangler.toml || ! grep -qE '^binding *= *"WAITLIST_KV"' wrangler.toml; then
+            echo "::error::wrangler.toml has no WAITLIST_KV binding. Without it the contact form stops saving and rate limiting. See README, cutover step 4."
+            exit 1
+          fi
       - run: npm ci
       - run: npm run build
         env:
