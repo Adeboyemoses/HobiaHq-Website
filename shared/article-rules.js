@@ -53,7 +53,7 @@ export function checklist(doc) {
   const body = String(doc?.body ?? '');
   if (!doc?.cover) blocking.push('Add a cover image.');
   else if (!String(doc.cover.alt ?? '').trim()) blocking.push('Add a description (alt text) for the cover image.');
-  for (const m of body.matchAll(/!\[([^\]]*)\]\(/g)) {
+  for (const m of body.matchAll(/!\[([^\]]*)\](?=[(\[])/g)) {
     if (!m[1].trim()) { blocking.push('An image in the article has no description (alt text).'); break; }
   }
   const len = String(doc?.description ?? '').trim().length;

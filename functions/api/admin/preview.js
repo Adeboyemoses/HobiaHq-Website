@@ -2,7 +2,7 @@
  * POST /api/admin/preview { doc, slug } -> { html }. Renders the article markup; never touches the database.
  */
 import { json, readJson } from '../../../shared/http.js';
-import { validateDoc } from '../../../shared/article-rules.js';
+import { validateDoc, validateSlug } from '../../../shared/article-rules.js';
 import { articleMarkup } from '../../../shared/article-view.mjs';
 
 export async function onRequestPost({ request }) {
@@ -10,6 +10,6 @@ export async function onRequestPost({ request }) {
   if (!body) return json({ ok: false, error: 'bad_request' }, 400);
   const messages = validateDoc(body.doc);
   if (messages.length) return json({ ok: false, error: 'invalid_doc', messages }, 400);
-  const slug = typeof body.slug === 'string' && body.slug ? body.slug : 'preview';
+  const slug = typeof body.slug === 'string' && !validateSlug(body.slug) ? body.slug : 'preview';
   return json({ html: articleMarkup(body.doc, { slug, draft: true }) });
 }

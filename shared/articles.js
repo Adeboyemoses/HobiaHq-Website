@@ -10,11 +10,10 @@ export class DocError extends Error { constructor(messages) { super(messages[0])
 
 const MAX_VERSIONS = 30;
 
-// ISO-8601 with milliseconds. Strictly increasing per article so it can serve as the concurrency token.
+// Epoch milliseconds, strictly increasing per article so it can serve as the concurrency token.
 function nextStamp(prev) {
-  let t = Date.now();
-  if (prev) { const p = Date.parse(prev); if (!(t > p)) t = p + 1; }
-  return new Date(t).toISOString();
+  const t = Date.now();
+  return prev != null && !(t > prev) ? prev + 1 : t;
 }
 
 const toArticle = (r) => r && ({
@@ -37,7 +36,10 @@ export async function listArticles(env) {
 
 async function uniqueSlug(env, base) {
   let slug = base, n = 2;
-  while (await env.DB.prepare('SELECT 1 AS x FROM articles WHERE slug = ?').bind(slug).first()) slug = `${base}-${n++}`;
+  while (await env.DB.prepare('SELECT 1 AS x FROM articles WHERE slug = ?').bind(slug).first()) {
+    const suffix = `-${n++}`;
+    slug = base.slice(0, 80 - suffix.length).replace(/-+$/, '') + suffix;
+  }
   return slug;
 }
 
@@ -69,25 +71,41 @@ export async function saveArticle(env, id, { doc, slug, expectedUpdatedAt, edito
     throw new SlugError('Another article already uses that address.');
 
   const stamp = nextStamp(row.updated_at);
-  const json = JSON.stringify(doc);
-  let res;
-  try {
-    // Guarded on the token so a concurrent save can never be overwritten.
-    res = await env.DB.prepare('UPDATE articles SET slug = ?, working = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at = ?')
-      .bind(slug, json, stamp, editor.email, String(id), expectedUpdatedAt).run();
-  } catch (e) {
+  const json = JSON.stringify(pickDoc(doc));
+  const by = editor.email;
+  // One batch (one transaction): the guarded update, the version for it, and the prune. A lost race writes nothing.
+  const stmts = [
+    env.DB.prepare('UPDATE articles SET slug = ?, working = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at = ?')
+      .bind(slug, json, stamp, by, String(id), expectedUpdatedAt)
+  ];
+  if (makeVersion) stmts.push(
+    env.DB.prepare('INSERT INTO article_versions (article_id, doc, kind, created_at, created_by) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM articles WHERE id = ?1 AND updated_at = ?6)')
+      .bind(String(id), json, 'manual', Date.now(), by, stamp),
+    pruneStatement(env, id)
+  );
+  let out;
+  try { out = await env.DB.batch(stmts); } catch (e) {
     if (/UNIQUE/i.test(String(e?.message))) throw new SlugError('Another article already uses that address.');
     throw e;
   }
-  if (!res.meta?.changes) throw new ConflictError();
-  if (makeVersion) await addVersion(env, id, json, 'manual', editor.email);
+  if (!out[0].meta?.changes) throw new ConflictError();
   return getArticle(env, id);
 }
+
+const pruneStatement = (env, articleId) =>
+  env.DB.prepare('DELETE FROM article_versions WHERE article_id = ?1 AND id NOT IN (SELECT id FROM article_versions WHERE article_id = ?1 ORDER BY id DESC LIMIT ?2)').bind(String(articleId), MAX_VERSIONS);
+
+// Only the known ArticleDoc fields are stored; anything else a client sends is dropped.
+const pickDoc = (d) => ({
+  title: d.title, description: d.description, date: d.date, author: d.author, tags: d.tags, takeaways: d.takeaways, body: d.body,
+  cover: d.cover === null ? null : { key: d.cover.key, alt: d.cover.alt, width: d.cover.width, height: d.cover.height },
+  canonical: d.canonical, noindex: d.noindex
+});
 
 export async function addVersion(env, articleId, docJson, kind, by) {
   await env.DB.batch([
     env.DB.prepare('INSERT INTO article_versions (article_id, doc, kind, created_at, created_by) VALUES (?, ?, ?, ?, ?)').bind(String(articleId), docJson, kind, Date.now(), by),
-    env.DB.prepare('DELETE FROM article_versions WHERE article_id = ?1 AND id NOT IN (SELECT id FROM article_versions WHERE article_id = ?1 ORDER BY id DESC LIMIT ?2)').bind(String(articleId), MAX_VERSIONS)
+    pruneStatement(env, articleId)
   ]);
 }
 
@@ -103,8 +121,9 @@ export async function getVersion(env, articleId, versionId) {
 
 /** Deletes a draft. A live article must be unpublished first. Returns false when refused or missing. */
 export async function deleteArticle(env, id) {
-  const res = await env.DB.prepare('DELETE FROM articles WHERE id = ? AND live IS NULL').bind(String(id)).run();
-  if (!res.meta?.changes) return false;
-  await env.DB.prepare('DELETE FROM article_versions WHERE article_id = ?').bind(String(id)).run();
-  return true;
+  const out = await env.DB.batch([
+    env.DB.prepare('DELETE FROM article_versions WHERE article_id = ?1 AND EXISTS (SELECT 1 FROM articles WHERE id = ?1 AND live IS NULL)').bind(String(id)),
+    env.DB.prepare('DELETE FROM articles WHERE id = ? AND live IS NULL').bind(String(id))
+  ]);
+  return Boolean(out[1].meta?.changes);
 }

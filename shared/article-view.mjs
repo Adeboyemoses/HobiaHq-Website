@@ -23,6 +23,6 @@ ${p.draft ? '<p class="draft">Draft. Not published.</p>' : ''}${p.tags[0] ? eyeb
 <div class="wrap wrap--read prose">
 ${p.takeaways.length ? `<aside class="short" aria-label="Summary"><h2>In short</h2><ul>${p.takeaways.map(t => `<li>${esc(t)}</li>`).join('')}</ul></aside>` : ''}
 ${p.html}
-<footer class="art__foot">${p.tags.length ? `<p class="tags">${p.tags.map(t => `<span>${esc(t)}</span>`).join('')}</p>` : ''}<p class="share"><span>Share</span>${share(slug, p.title)}<a href="/insights/${slug}.md">Read as Markdown</a></p></footer>
+<footer class="art__foot">${p.tags.length ? `<p class="tags">${p.tags.map(t => `<span>${esc(t)}</span>`).join('')}</p>` : ''}<p class="share"><span>Share</span>${share(slug, p.title)}<a href="/insights/${esc(slug)}.md">Read as Markdown</a></p></footer>
 </div></article>`;
 }

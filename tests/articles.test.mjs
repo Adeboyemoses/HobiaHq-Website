@@ -34,7 +34,8 @@ test('createArticle: unique slugs from the same title and defaults', async () =>
   assert.equal(a.working.cover, null);
   assert.equal(a.working.noindex, false);
   assert.match(a.working.date, /^\d{4}-\d{2}-\d{2}$/);
-  assert.match(a.updated_at, /^\d{4}-\d\d-\d\dT.*\.\d{3}Z$/);
+  assert.equal(typeof a.updated_at, 'number');
+  assert.ok(Number.isInteger(a.created_at));
   assert.equal((await listArticles(env)).length, 3);
 });
 
@@ -155,4 +156,56 @@ test('HTTP: create, save, 400 invalid_doc, 409 conflict, 400 bad slug, delete', 
   assert.equal(bs.status, 400); assert.equal((await bs.json()).error, 'invalid_slug');
   assert.equal((await articleGet({ request: mk('GET'), env, data: { editor: ED }, params: { id: 'nope' } })).status, 404);
   assert.equal((await articleDelete({ request: mk('DELETE'), env, data: { editor: ED }, params: { id } })).status, 200);
+});
+
+test('stale save with makeVersion leaves no version row', async () => {
+  const env = env0();
+  const a = await createArticle(env, ED, { title: 'A' });
+  await saveArticle(env, a.id, { doc: goodDoc(), slug: a.slug, expectedUpdatedAt: a.updated_at, editor: ED, makeVersion: true });
+  await assert.rejects(saveArticle(env, a.id, { doc: goodDoc({ title: 'late' }), slug: a.slug, expectedUpdatedAt: a.updated_at, editor: ED, makeVersion: true }), ConflictError);
+  assert.equal((await listVersions(env, a.id)).length, 1);
+});
+
+test('unknown doc keys are not stored', async () => {
+  const env = env0();
+  const a = await createArticle(env, ED, { title: 'A' });
+  const s = await saveArticle(env, a.id, { doc: { ...goodDoc(), junk: 'x'.repeat(5_000_000), cover: { ...goodDoc().cover, extra: 'y'.repeat(1000) } }, slug: a.slug, expectedUpdatedAt: a.updated_at, editor: ED, makeVersion: true });
+  assert.equal(s.working.junk, undefined);
+  assert.equal(s.working.cover.extra, undefined);
+  const raw = await env.DB.prepare('SELECT working FROM articles WHERE id = ?').bind(a.id).first('working');
+  assert.ok(raw.length < 5000);
+});
+
+test('checklist catches whitespace-only and reference-style empty alt', () => {
+  for (const body of ['![ ](/a.webp)', '![   ](/a.webp)', '![][ref]\n\n[ref]: /a.webp', '![ ][ref]\n\n[ref]: /a.webp', '![]()'])
+    assert.ok(checklist(goodDoc({ body })).blocking.length, body);
+  assert.equal(checklist(goodDoc({ body: '![fine][ref]\n\n[ref]: /a.webp' })).blocking.length, 0);
+});
+
+test('createArticle keeps suffixed slugs within 80 characters', async () => {
+  const env = env0();
+  const title = 'a'.repeat(100);
+  const a = await createArticle(env, ED, { title });
+  const b = await createArticle(env, ED, { title });
+  assert.equal(a.slug.length, 80);
+  assert.ok(b.slug.length <= 80);
+  assert.equal(validateSlug(b.slug), null);
+  assert.notEqual(a.slug, b.slug);
+});
+
+test('deleteArticle removes its versions', async () => {
+  const env = env0();
+  const a = await createArticle(env, ED, { title: 'A' });
+  await saveArticle(env, a.id, { doc: goodDoc(), slug: a.slug, expectedUpdatedAt: a.updated_at, editor: ED, makeVersion: true });
+  assert.equal(await deleteArticle(env, a.id), true);
+  assert.equal((await listVersions(env, a.id)).length, 0);
+});
+
+test('preview and markup escape a hostile slug', async () => {
+  const slug = 'x"><img src=x onerror=alert(1)>';
+  assert.ok(!articleMarkup(goodDoc(), { slug }).includes('<img src=x'));
+  const res = await previewPost({ request: new Request('https://x', { method: 'POST', body: JSON.stringify({ doc: goodDoc(), slug }) }), env: env0(), data: { editor: ED } });
+  const { html } = await res.json();
+  assert.ok(!html.includes('<img src=x'));
+  assert.ok(html.includes('/insights/preview.md'));
 });
