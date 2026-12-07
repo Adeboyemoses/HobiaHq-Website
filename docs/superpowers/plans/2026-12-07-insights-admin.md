@@ -91,7 +91,7 @@
 
 - [ ] **Step 1: Write failing tests** in `tests/auth.test.mjs` with `createD1()` and a stubbed `globalThis.fetch` recording mail calls: (a) listed email gets exactly one mail containing a 6-digit code, and `verifyLoginCode` with it returns a token that `getSession` accepts; (b) code is single use; (c) 5 wrong codes then the right code fails; (d) code older than 10 minutes fails (set `expires_at` in the past); (e) **unlisted email: `requestLoginCode` resolves, sends no mail, writes no row**; (f) 6th request from one IP within an hour is rate limited by the `login` handler (429) while the response body for listed vs unlisted stays identical; (g) middleware: no cookie 401, POST without header 403, bearer `BUILD_TOKEN` passes on `export` only; (h) `verifyTurnstile` returns `challenge_unavailable` when fetch throws.
 - [ ] **Step 2: Run `node --test tests/auth.test.mjs`** - fails.
-- [ ] **Step 3: Implement** `shared/mail.js` and `shared/turnstile.js` by moving code out of `waitlist.js` (behaviour unchanged except fail-closed), then `shared/auth.js` (Web Crypto only, no Node APIs) and the handlers. `config.js` returns `{turnstileSiteKey}` from `TURNSTILE_SITE_KEY`. `login.js` verifies Turnstile first. `verify.js` sets the cookie.
+- [ ] **Step 3: Implement** `shared/mail.js` and `shared/turnstile.js` by moving code out of `waitlist.js` (behaviour unchanged except fail-closed), then `shared/auth.js` (Web Crypto only, no Node APIs) and the handlers. `config.js` returns `{turnstileSiteKey}` from `TURNSTILE_SITE_KEY`. When `env.ENVIRONMENT === 'dev'`, `requestLoginCode` also `console.log`s the code (used by Task 8's manual check); never in any other environment, with a test asserting no log otherwise. `login.js` verifies Turnstile first. `verify.js` sets the cookie.
 - [ ] **Step 4: Run all tests** `npm test` - pass. Smoke the contact form handler still passes its honeypot path by a one-line test call.
 - [ ] **Step 5: Commit** `git commit -m "Add email-code sign-in for the admin"`
 
@@ -114,6 +114,7 @@
 - Create: `shared/articles.js`, `functions/api/admin/articles/index.js` (GET list, POST create), `functions/api/admin/articles/[id].js` (GET, PUT, DELETE), `functions/api/admin/articles/[id]/versions.js` (GET list), `functions/api/admin/preview.js`, `shared/article-view.mjs`, `tests/articles.test.mjs`
 
 **Interfaces:**
+- A live snapshot is stored as `ArticleDoc & {slug: string, updated: 'YYYY-MM-DD'}` so publish can compare the previous live slug and the build gets `updated`. Put `validateSlug` and `checklist` in a pure module `shared/article-rules.js` (no D1, no Node APIs, so the admin bundle can import it); `shared/articles.js` re-exports them.
 - Document shape `ArticleDoc`: `{title, description, date: 'YYYY-MM-DD', author: string, tags: string[], takeaways: string[], body: string, cover: {key, alt, width, height}|null, canonical: string|null, noindex: boolean}`.
 - `validateSlug(slug: string): string|null` (error message or null; regex `^[a-z0-9]+(-[a-z0-9]+)*$`, max 80, not `feed`).
 - `checklist(doc): {blocking: string[], warnings: string[]}` (blocking: no cover, any image without alt in body or cover; warnings: summary not 120-160 chars, title over 70, no tags, no takeaways).
@@ -151,7 +152,7 @@
 
 **Interfaces:**
 - CLI: `node build.mjs --local <file>` reads an export JSON file; otherwise reads `EXPORT_URL` (default `https://hobiahq.com/api/admin/export`) with `Authorization: Bearer $BUILD_TOKEN`, 3 attempts with 1s/2s backoff, then exits non-zero. `--drafts` and `content/insights` reading are removed. Redirects from the export are appended to `dist/_redirects`.
-- Scripts: `"build": "node scripts/build-admin.mjs && node build.mjs"`, `"dev": "node build.mjs --local tests/fixtures/export.json && wrangler pages dev dist"`.
+- Scripts: add `"dev": "node build.mjs --local tests/fixtures/export.json && wrangler pages dev dist"`. Keep `"build": "node build.mjs"` here; Task 8 changes it to run `scripts/build-admin.mjs` first.
 
 - [ ] **Step 1: Write failing test** `tests/build.test.mjs` running `node build.mjs --local tests/fixtures/export.json` into a temp output (add `--out <dir>`): article page exists with title, cover `og:image`, JSON-LD `BlogPosting` with the cover as `image`, `/insights/feed.xml` lists it, `sitemap.xml` includes it, `/insights/<slug>.md` exists, `_redirects` contains the fixture redirect; with an unreachable `EXPORT_URL` and no `--local` the process exits non-zero after 3 attempts (use a short `BUILD_RETRY_DELAY_MS=1`).
 - [ ] **Step 2: Run** - fails. **Step 3: Implement.** Cover present -> `og:image` and JSON-LD use `/media/...`, hero `<img>` gets width/height and `fetchpriority="high"`; no cover -> existing generated share image. Remove `gray-matter` use.
@@ -165,10 +166,11 @@
 - Modify: `public/_headers` (`/admin/*` CSP: `default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; img-src 'self' data: blob:; style-src 'self'`), `package.json` (`esbuild`, `tiptap-markdown`, `@tiptap/core`, `@tiptap/starter-kit`, `@tiptap/extension-link`, `@tiptap/extension-image` as devDependencies)
 
 **Interfaces:**
-- `scripts/build-admin.mjs`: bundles `admin-src/main.js` with esbuild to `public/admin/app.<hash>.js` and copies `index.html`/CSS (generated files are git-ignored).
+- `scripts/build-admin.mjs`: bundles `admin-src/main.js` with esbuild into `admin-dist/` (`app.<hash>.js`, `index.html`, CSS; `admin-dist/` is git-ignored). `build.mjs` copies `admin-dist/` over `dist/admin/` after copying `public/`, so the new `index.html` wins over the old Decap one. Set `"build": "node scripts/build-admin.mjs && node build.mjs"` in `package.json`.
 - `api.js`: `api(path, {method, body}): Promise<json>` adds `X-Hobia-Admin: 1`, redirects to the sign-in view on 401.
 - Views follow the brand in `src/styles.css` (ink, green, mint; Hanken Grotesk).
 
+- [ ] **Step 0: Add `admin-dist/` to `.gitignore`.**
 - [ ] **Step 1: Implement** sign-in (email, Turnstile widget from `/api/admin/config`, then code entry), article list (title, status chip draft/scheduled/live, updated, New article), and an Editors page (admin only).
 - [ ] **Step 2: Verify manually** with `npm run dev` after `wrangler d1 migrations apply DB --local`: seed `ADMIN_EMAILS=you@example.com` in `.dev.vars`, request a code (mail will be unconfigured, so log the code to the console only when `env.ENVIRONMENT === 'dev'`), sign in, see an empty list, sign out. Use the Chrome tools for a screenshot at 1280 and 390 px.
 - [ ] **Step 3: Commit** `git commit -m "Add admin shell, sign-in and article list"`
@@ -190,12 +192,12 @@
 **Files:**
 - Create: `scripts/import-articles.mjs`, `tests/import.test.mjs`
 - Modify: `.github/workflows/deploy.yml` (build step env `BUILD_TOKEN`; after deploy a step `curl -X POST -H "Authorization: Bearer $BUILD_TOKEN" https://hobiahq.com/api/admin/deployed`; `cancel-in-progress: false`), `README.md` (replace admin and CMS sections; list every setting from Global Constraints and the cutover order)
-- Delete: `public/admin/vendor/`, `public/admin/config.yml`, `public/admin/index.html` (replaced by the built admin), `functions/api/auth.js`, `functions/api/callback.js`, `content/insights/`; remove `gray-matter` dependency
+- Delete: `public/admin/vendor/`, `public/admin/config.yml`, `public/admin/index.html`, `functions/api/auth.js`, `functions/api/callback.js`. **Keep `content/insights/` and `gray-matter`** until the user has run the production import; README lists their removal as a post-cutover step.
 
 **Interfaces:**
-- `importArticles(env, dir: string, editor): Promise<number>` reads `*.md` front matter + body into `ArticleDoc` (draft state kept, status `draft`, `live` null); script `node scripts/import-articles.mjs --remote|--local` runs it through `wrangler d1 execute`.
+- `articlesToSql(dir: string): string` reads `*.md` front matter + body into `ArticleDoc` rows (status `draft`, `live` null) and returns idempotent SQL (`INSERT ... ON CONFLICT(slug) DO NOTHING`); `node scripts/import-articles.mjs --remote|--local` writes it to a temp file and runs `wrangler d1 execute DB --file`.
 
-- [ ] **Step 1: Write failing test:** import of a temp folder with two articles yields two `draft` rows, slugs from filenames minus date prefix, body preserved, running twice does not duplicate.
+- [ ] **Step 1: Write failing test:** executing `articlesToSql` output for a temp folder with two articles against `createD1()` yields two `draft` rows, slugs from filenames minus date prefix, body preserved; executing it twice does not duplicate.
 - [ ] **Step 2: Run** - fails. **Step 3: Implement. Step 4: Run** - passes.
 - [ ] **Step 5: Cutover, in this order (user performs the dashboard steps, listed in README):** create D1 and R2, paste `database_id`, apply migrations remotely, set secrets and bindings, deploy Functions, import, confirm `curl -H "Authorization: Bearer $BUILD_TOKEN" https://hobiahq.com/api/admin/export` returns JSON, then merge the workflow change and delete the old files in the same commit.
 - [ ] **Step 6: Commit** `git commit -m "Import articles and retire Decap and GitHub sign-in"`
@@ -245,7 +247,7 @@
 - Create: `.github/workflows/scheduled-publish.yml`; Modify: `admin-src/views/editor.js`, `tests/publishing.test.mjs`
 
 **Interfaces:**
-- Consumes: `dueCount`, `markDeployed` (Task 6). Workflow: cron `*/15 * * * *` calls `GET /api/admin/due` with `BUILD_TOKEN`; if `{due: n}` with `n > 0`, runs `gh workflow run deploy.yml`. Editor: "Schedule" next to Publish with a date and time picker in the editor's time zone, converted to UTC.
+- Consumes: `dueCount`, `markDeployed` (Task 6). Workflow: cron `*/15 * * * *` calls `GET /api/admin/due` with `BUILD_TOKEN`; if `{due: n}` with `n > 0`, runs `gh workflow run deploy.yml` (job `permissions: actions: write`, `GH_TOKEN: ${{ github.token }}`). Editor: "Schedule" next to Publish with a date and time picker in the editor's time zone, converted to UTC.
 
 - [ ] **Step 1: Write failing tests:** `GET due` returns `{due: 0}` before time and `{due: 1}` after; after `markDeployed`, `{due: 0}`; scheduling a time in the past publishes immediately.
 - [ ] **Step 2: Run** - fails. **Step 3: Implement. Step 4: Run** - pass. Manually schedule two minutes ahead in dev and confirm the status chip.
