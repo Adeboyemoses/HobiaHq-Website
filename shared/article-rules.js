@@ -1,4 +1,5 @@
 // Pure article rules: no D1, no Node APIs, so the admin bundle can import this too.
+import { meter, TITLE_RANGE, SUMMARY_RANGE } from './seo-meter.js';
 
 export const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const COVER_KEY_RE = /^[a-f0-9]{64}\.(webp|jpe?g|png)$/;
@@ -15,6 +16,15 @@ export function validateSlug(slug) {
 }
 
 const isStr = (v) => typeof v === 'string';
+
+/** Error message, or null when the canonical address is empty or a valid https address. */
+export function validateCanonical(value) {
+  const v = typeof value === 'string' ? value.trim() : value;
+  if (v == null || v === '') return null;
+  let ok = false;
+  if (isStr(v) && v.length <= 2000) { try { ok = new URL(v).protocol === 'https:'; } catch { ok = false; } }
+  return ok ? null : 'Use a full address that starts with https:// or leave this empty.';
+}
 const isDate = (v) => isStr(v) && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v + 'T00:00:00Z')) &&
   new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
 
@@ -58,9 +68,12 @@ export function checklist(doc) {
   for (const m of body.matchAll(/!\[([^\]]*)\](?=[(\[])/g)) {
     if (!m[1].trim()) { blocking.push('An image in the article has no description (alt text).'); break; }
   }
-  const len = String(doc?.description ?? '').trim().length;
-  if (len < 120 || len > 160) warnings.push('The summary works best at 120 to 160 characters.');
-  if (String(doc?.title ?? '').length > 70) warnings.push('The title is over 70 characters and may be cut off in search results.');
+  const sum = meter(doc?.description, SUMMARY_RANGE);
+  if (sum.state === 'short') warnings.push(`The summary is a bit short. Aim for ${SUMMARY_RANGE.min} to ${SUMMARY_RANGE.max} characters.`);
+  if (sum.state === 'long') warnings.push(`The summary is a bit long and may be cut off in search results. Aim for ${SUMMARY_RANGE.min} to ${SUMMARY_RANGE.max} characters.`);
+  const ttl = meter(doc?.title, TITLE_RANGE);
+  if (ttl.state === 'short') warnings.push(`The title is a bit short. Aim for ${TITLE_RANGE.min} to ${TITLE_RANGE.max} characters.`);
+  if (ttl.state === 'long') warnings.push(`The title is over ${TITLE_RANGE.max} characters and may be cut off in search results.`);
   if (!doc?.tags?.length) warnings.push('Add at least one topic.');
   if (!doc?.takeaways?.length) warnings.push('Add some "In short" points.');
   return { blocking, warnings };

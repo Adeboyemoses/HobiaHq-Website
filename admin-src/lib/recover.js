@@ -28,6 +28,8 @@ export function unsavedText(doc, slug) {
     `Author: ${doc.author}`,
     `Publish date: ${doc.date}`,
     `Topics: ${(doc.tags || []).join(', ')}`,
+    `Canonical address: ${doc.canonical || 'none'}`,
+    `Hidden from search engines: ${doc.noindex ? 'yes' : 'no'}`,
     'In short:',
     ...(doc.takeaways || []).map((t) => `- ${t}`),
     '',

@@ -156,3 +156,16 @@ test('an export with zero articles builds a sensible Insights index, feed and si
   assert.doesNotMatch(read(o, 'insights/feed.xml'), /<entry>/);
   assert.match(read(o, 'sitemap.xml'), /<loc>https:\/\/hobiahq\.com\/insights\/<\/loc>/);
 });
+
+test('SEO fields set in the admin reach the build (temp export, fixture untouched)', () => {
+  const x = good();
+  const a = x.articles.find((p) => p.slug === 'plain-no-cover');
+  a.noindex = true; a.canonical = 'https://hobiahq.com/elsewhere/';
+  const o = tmp(); const f = path.join(tmp(), 'seo.json'); fs.writeFileSync(f, JSON.stringify(x));
+  const r = run(['--local', f, '--out', o]);
+  assert.equal(r.status, 0, r.stderr);
+  const html = read(o, 'insights/plain-no-cover/index.html');
+  assert.match(html, /<meta name="robots" content="noindex, follow">/);
+  assert.match(html, /<link rel="canonical" href="https:\/\/hobiahq\.com\/elsewhere\/">/);
+  for (const p of ['sitemap.xml', 'insights/feed.xml', 'insights/index.html']) assert.ok(!read(o, p).includes('plain-no-cover'), p);
+});

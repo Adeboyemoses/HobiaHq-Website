@@ -1,0 +1,86 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { meter, TITLE_RANGE, SUMMARY_RANGE } from '../shared/seo-meter.js';
+import { checklist, validateCanonical } from '../shared/article-rules.js';
+import { formFromDoc, docFromForm } from '../admin-src/lib/doc.js';
+import { unsavedText } from '../admin-src/lib/recover.js';
+import { searchResult, shareCard } from '../admin-src/editor/seo.js';
+
+const s = (n) => 'a'.repeat(n);
+
+test('title meter: 29 short, 30 good, 70 good, 71 long', () => {
+  assert.deepEqual(TITLE_RANGE, { min: 30, max: 70 });
+  for (const [n, state] of [[29, 'short'], [30, 'good'], [70, 'good'], [71, 'long']]) assert.equal(meter(s(n), TITLE_RANGE).state, state, String(n));
+});
+
+test('summary meter: 119 short, 120 good, 160 good, 161 long', () => {
+  assert.deepEqual(SUMMARY_RANGE, { min: 120, max: 160 });
+  for (const [n, state] of [[119, 'short'], [120, 'good'], [160, 'good'], [161, 'long']]) assert.equal(meter(s(n), SUMMARY_RANGE).state, state, String(n));
+});
+
+test('meter: empty, whitespace-only, trimmed and collapsed whitespace', () => {
+  assert.deepEqual(meter('', TITLE_RANGE), { length: 0, state: 'short' });
+  assert.deepEqual(meter('   \n\t ', TITLE_RANGE), { length: 0, state: 'short' });
+  assert.equal(meter('  hello  ', TITLE_RANGE).length, 5);
+  assert.equal(meter('a  b   c', TITLE_RANGE).length, 5);
+  assert.equal(meter(` ${s(30)} `, TITLE_RANGE).state, 'good');
+  assert.equal(meter(undefined, TITLE_RANGE).length, 0);
+});
+
+test('validateCanonical: empty or https only', () => {
+  for (const v of ['', null, undefined, 'https://example.com/a']) assert.equal(validateCanonical(v), null, String(v));
+  for (const v of ['http://example.com', 'example.com', 'javascript:alert(1)', 'https://']) assert.ok(validateCanonical(v), v);
+});
+
+const doc = (o = {}) => ({ title: s(40), description: s(140), date: '2026-12-07', author: 'Ed', tags: ['a'], takeaways: ['x'], body: 'b',
+  cover: { key: 'k', alt: 'alt', width: 1, height: 1 }, canonical: null, noindex: false, ...o });
+
+test('checklist: summary and topic warnings do not block', () => {
+  assert.deepEqual(checklist(doc()), { blocking: [], warnings: [] });
+  const short = checklist(doc({ description: s(50) }));
+  assert.equal(short.blocking.length, 0);
+  assert.ok(short.warnings.some((w) => /summary/i.test(w) && /short/i.test(w)));
+  assert.ok(checklist(doc({ description: s(200) })).warnings.some((w) => /summary/i.test(w) && /long/i.test(w)));
+  assert.ok(checklist(doc({ tags: [] })).warnings.some((w) => /topic/i.test(w)));
+  assert.ok(checklist(doc({ title: s(10) })).warnings.some((w) => /title/i.test(w)));
+});
+
+test('canonical and noindex are editable and written back', () => {
+  const base = doc({ canonical: 'https://old.example/a', noindex: false });
+  const form = formFromDoc(base);
+  assert.equal(form.canonical, 'https://old.example/a');
+  assert.equal(form.noindex, false);
+  assert.deepEqual(docFromForm(base, form, 'b'), { ...base, title: base.title });
+  const next = docFromForm(base, { ...form, canonical: '  https://new.example/b  ', noindex: true }, 'b');
+  assert.equal(next.canonical, 'https://new.example/b');
+  assert.equal(next.noindex, true);
+  assert.equal(docFromForm(base, { ...form, canonical: '  ' }, 'b').canonical, null);
+  // an address that would be rejected is not sent, so it can never block saving the rest of the article
+  assert.equal(docFromForm(base, { ...form, canonical: 'http://nope' }, 'b').canonical, 'https://old.example/a');
+});
+
+test('unsavedText includes canonical and noindex', () => {
+  const t = unsavedText(doc({ canonical: 'https://x.example/a', noindex: true }), 'my-slug');
+  assert.match(t, /Canonical address: https:\/\/x\.example\/a/);
+  assert.match(t, /Hidden from search engines: yes/);
+  assert.match(unsavedText(doc(), 's'), /Canonical address: none/);
+  assert.match(unsavedText(doc(), 's'), /Hidden from search engines: no/);
+});
+
+test('search result preview: title, address line, summary clamped with an ellipsis', () => {
+  const r = searchResult({ title: 'My title', description: s(200), slug: 'my-slug' });
+  assert.equal(r.title, 'My title');
+  assert.equal(r.url, 'hobiahq.com › insights › my-slug');
+  assert.equal(r.summary.length, 160);
+  assert.ok(r.summary.endsWith('…'));
+  assert.equal(searchResult({ title: '', description: 'short', slug: 'x' }).summary, 'short');
+  assert.ok(searchResult({ title: '', description: '', slug: 'x' }).title);
+});
+
+test('share card preview: cover from /media or a placeholder', () => {
+  const c = shareCard({ title: 'T', description: 'D', cover: { key: 'abc.webp', alt: 'x' } });
+  assert.equal(c.image, '/media/abc.webp');
+  assert.equal(c.domain, 'hobiahq.com');
+  assert.equal(shareCard({ title: 'T', description: 'D', cover: null }).image, null);
+  assert.equal(shareCard({ title: 'T', description: 'D', cover: null }).placeholder, 'The cover photo will appear here');
+});

@@ -1,5 +1,5 @@
 /* Mapping between an ArticleDoc and the editor form, plus the small rules the fields follow. */
-import { LIMITS } from '../../shared/article-rules.js';
+import { LIMITS, validateCanonical } from '../../shared/article-rules.js';
 
 /** Same rule as slugify in shared/render.mjs (copied so the admin bundle does not pull in marked). */
 export const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -47,8 +47,21 @@ export function authorOptions(editors, current) {
 export function formFromDoc(doc) {
   return {
     title: String(doc?.title ?? ''), description: String(doc?.description ?? ''), date: String(doc?.date ?? ''),
-    author: String(doc?.author ?? ''), tags: [...(doc?.tags ?? [])], takeaways: [...(doc?.takeaways ?? [])]
+    author: String(doc?.author ?? ''), tags: [...(doc?.tags ?? [])], takeaways: [...(doc?.takeaways ?? [])],
+    canonical: String(doc?.canonical ?? ''), noindex: doc?.noindex === true
   };
+}
+
+/**
+ * The canonical address to save: the form's value when it is empty (none) or valid. An address the server would
+ * reject is not sent (the last good one is kept), so it can never stop the rest of the article from saving.
+ */
+function canonicalFrom(base, form) {
+  const kept = base?.canonical ?? null;
+  if (typeof form.canonical !== 'string') return kept;
+  const v = form.canonical.trim();
+  if (!v) return null;
+  return validateCanonical(v) ? kept : v;
 }
 
 /** A full ArticleDoc from the loaded doc (keeps cover, canonical, noindex) plus the form and the body. */
@@ -62,8 +75,8 @@ export function docFromForm(base, form, body) {
     takeaways: form.takeaways.map((t) => t.trim()).filter(Boolean),
     body: String(body ?? ''),
     cover: base?.cover ?? null,
-    canonical: base?.canonical ?? null,
-    noindex: typeof base?.noindex === 'boolean' ? base.noindex : false
+    canonical: canonicalFrom(base, form),
+    noindex: typeof form.noindex === 'boolean' ? form.noindex : typeof base?.noindex === 'boolean' ? base.noindex : false
   };
 }
 

@@ -4,6 +4,7 @@
  */
 import { h, mount } from '../lib/dom.js';
 import { LIMITS, validateSlug } from '../../shared/article-rules.js';
+import { SUMMARY_RANGE } from '../../shared/seo-meter.js';
 import { addTopics, authorOptions, SlugFollow } from '../lib/doc.js';
 import { coverValue, isAcceptedType, TYPE_MESSAGE } from '../lib/imagemath.js';
 import { openCropDialog } from './crop.js';
@@ -19,7 +20,7 @@ export function createFields({ form, slug, published, liveSlug, cover: savedCove
   const summary = h('textarea', { id: 'f-summary', rows: '3', maxlength: String(LIMITS.description), 'aria-describedby': 'f-summary-count' });
   summary.value = form.description;
   const summaryCount = h('p', { id: 'f-summary-count', class: 'hint' });
-  const countSummary = () => { summaryCount.textContent = `${summary.value.trim().length} characters. 120 to 160 works best in search results.`; };
+  const countSummary = () => { summaryCount.textContent = `${summary.value.trim().length} characters. ${SUMMARY_RANGE.min} to ${SUMMARY_RANGE.max} works best in search results.`; };
   countSummary();
 
   // ---- address (slug)
@@ -178,8 +179,9 @@ export function createFields({ form, slug, published, liveSlug, cover: savedCove
       h('p', { class: 'hint' }, `Up to ${LIMITS.takeaways} single-line points shown at the top of the article.`),
       pointsList, h('div', { class: 'actions' }, addPoint)));
 
+  const slugField = field('f-slug', 'Address', slugInput, slugUrl, slugErr);   // shown inside the Search and sharing panel
+
   const side = h('div', { class: 'fields fields--side' },
-    field('f-slug', 'Address', slugInput, slugUrl, slugErr),
     field('f-author', 'Author', author),
     field('f-date', 'Publish date', date),
     h('div', { class: 'field' }, h('label', { for: 'f-topic' }, 'Topics'), chipList, topicInput, topicHelp));
@@ -198,8 +200,8 @@ export function createFields({ form, slug, published, liveSlug, cover: savedCove
   /** Locks every field (after a conflict). */
   function setDisabled(flag) {
     if (flag) closeCover?.();
-    for (const el of [...main.querySelectorAll('input,textarea,select,button'), ...side.querySelectorAll('input,textarea,select,button'), ...coverField.querySelectorAll('input,button')]) el.disabled = flag;
+    for (const el of [...main.querySelectorAll('input,textarea,select,button'), ...side.querySelectorAll('input,textarea,select,button'), ...slugField.querySelectorAll('input'), ...coverField.querySelectorAll('input,button')]) el.disabled = flag;
   }
 
-  return { main, side, cover: coverField, read, setAuthors, showProblems, showSlugError, setDisabled, focusTitle: () => title.focus() };
+  return { main, side, slugField, cover: coverField, read, setAuthors, showProblems, showSlugError, setDisabled, focusTitle: () => title.focus() };
 }

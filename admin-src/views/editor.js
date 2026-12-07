@@ -21,6 +21,7 @@ import { checklist } from '../../shared/article-rules.js';
 import { createBodyEditor, getMarkdown } from '../editor/tiptap.js';
 import { createToolbar } from '../editor/toolbar.js';
 import { createFields } from '../editor/fields.js';
+import { createSeo } from '../editor/seo.js';
 
 const AUTOSAVE_MS = 2000;
 const STATUS = { draft: 'Draft', scheduled: 'Scheduled', live: 'Live' };
@@ -105,9 +106,11 @@ export async function renderEditor(main, ctx, id) {
   editor.view.dom.addEventListener('keydown', toolbar.onEditorKey);
   toolbar.update(editor);
 
+  const seo = createSeo({ slugField: fields.slugField, canonical: base.canonical, noindex: base.noindex, onChange });
+
   const current = () => {
     const { form, slug, cover } = fields.read();
-    return { doc: docFromForm({ ...base, cover }, form, getMarkdown(editor)), slug };
+    return { doc: docFromForm({ ...base, cover }, { ...form, ...seo.read() }, getMarkdown(editor)), slug };
   };
   savedSnap = JSON.stringify(current());
 
@@ -128,7 +131,9 @@ export async function renderEditor(main, ctx, id) {
       const path = `/insights/${article.live.slug}/`;
       mount(liveLine, st === 'scheduled' ? 'Scheduled for ' : 'On the site at ', h('a', { href: path, target: '_blank', rel: 'noopener' }, path));
     } else mount(liveLine, 'Not on the site.');
-    const { blocking, warnings } = checklist(current().doc);
+    const { doc, slug } = current();
+    seo.update({ title: doc.title, description: doc.description, slug, cover: doc.cover });
+    const { blocking, warnings } = checklist(doc);
     mount(checks,
       blocking.map((t) => h('li', { class: 'check check--block' }, h('span', { class: 'check__tag' }, 'Blocks publishing'), t)),
       warnings.map((t) => h('li', { class: 'check check--warn' }, h('span', { class: 'check__tag' }, 'Suggestion'), t)),
@@ -161,6 +166,7 @@ export async function renderEditor(main, ctx, id) {
     dispatch({ type: 'conflict' });
     editor.setEditable(false);
     fields.setDisabled(true);
+    seo.setDisabled(true);
     toolbar.setDisabled(true);
     if (!hasLocalChanges()) return;
     const { doc, slug } = current();
@@ -386,7 +392,8 @@ export async function renderEditor(main, ctx, id) {
       h('section', { class: 'panel stack-sm', 'aria-labelledby': 'det-h' },
         h('h2', { id: 'det-h' }, 'Details'),
         fields.side,
-        fields.cover))));
+        fields.cover),
+      seo.element)));
 
   refreshPanel();
 
