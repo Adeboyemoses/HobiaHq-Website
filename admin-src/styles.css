@@ -95,6 +95,9 @@ h1:focus,h1:focus-visible{outline:none}
 .table .col-title a{text-decoration:none}.table .col-title a:hover{text-decoration:underline;text-decoration-color:var(--green)}
 .table .col-title .sub{font-weight:400;word-break:break-all}
 .table .col-actions{text-align:right;white-space:nowrap}
+.table .col-actions .btn + .btn{margin-left:6px}
+.rename td{background:#F3F6F5}
+.rename .field{flex:1 1 260px;margin:0}
 .confirm td{background:#FBF3F1}
 .confirm__box{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .confirm__box p{margin:0}

@@ -1,4 +1,4 @@
-/* Editors (admin only): who can sign in, add a person, remove one after confirming. */
+/* Editors (admin only): who can sign in, add a person, rename one (the name is the byline), remove one after confirming. */
 import { api } from '../api.js';
 import { errorMessage } from '../lib/errors.js';
 import { h, mount, statusLine } from '../lib/dom.js';
@@ -76,14 +76,47 @@ export async function renderEditors(main, ctx) {
     no.addEventListener('click', () => listArea.querySelector(`[data-email="${CSS.escape(ed.email)}"]`)?.focus());
   }
 
+  /* Inline rename. The name is the default author of new articles; articles already written keep their author. */
+  function renameRow(ed, tr) {
+    const inputId = `rename-${ed.email.replace(/[^a-z0-9]/gi, '-')}`;
+    const input = h('input', { id: inputId, type: 'text', required: true, maxlength: '120', autocomplete: 'off', value: ed.name || '' });
+    const back = () => { const fresh = row(ed); confirmTr.replaceWith(fresh); fresh.querySelector('[data-rename]')?.focus(); };
+    const save = h('button', { class: 'btn btn--green btn--sm', type: 'submit' }, 'Save name');
+    const cancel = h('button', { class: 'btn btn--ghost btn--sm', type: 'button', onclick: back }, 'Cancel');
+    const form = h('form', { class: 'confirm__box', novalidate: true, onsubmit: async (e) => {
+      e.preventDefault();
+      const name = input.value.replace(/\s+/g, ' ').trim();
+      if (!name) { status.show('Enter a name.', 'err'); input.focus(); return; }
+      save.disabled = true; status.show('Saving the name.');
+      try {
+        const res = await api('/api/admin/editors', { method: 'PUT', body: { email: ed.email, name } });
+        if (ed.email === ctx.me.email) ctx.me.name = res.editor.name;
+        status.show(`Saved. New articles by ${res.editor.email} will show "${res.editor.name}" as the author. Articles already written keep their author.`, 'ok');
+        await load();
+      } catch (err) {
+        status.show(errorMessage(err), 'err');
+        save.disabled = false;
+      }
+    } },
+    h('div', { class: 'field' }, h('label', { for: inputId }, `Name for ${ed.email} (shown as author)`), input),
+    h('div', { class: 'actions' }, save, cancel));
+    const confirmTr = h('tr', { class: 'rename' }, h('td', { colspan: '4' }, form));
+    tr.replaceWith(confirmTr);
+    input.focus();
+  }
+
   function row(ed) {
     const self = ed.email === ctx.me.email;
+    const label = ed.name || ed.email;
     const tr = h('tr', null,
-      h('td', { 'data-label': 'Name' }, h('div', null, ed.name || ed.email, self ? h('span', { class: 'sub' }, 'You') : null)),
+      h('td', { 'data-label': 'Name' }, h('div', null, label, self ? h('span', { class: 'sub' }, 'You') : null)),
       h('td', { 'data-label': 'Email' }, ed.email),
       h('td', { 'data-label': 'Role' }, h('span', { class: `chip chip--${ed.role === 'admin' ? 'live' : 'draft'}` }, ROLE[ed.role] || ed.role)),
-      h('td', { class: 'col-actions' }, self ? null : h('button', { class: 'btn btn--ghost btn--sm', type: 'button', 'data-email': ed.email,
-        'aria-label': `Remove ${ed.name || ed.email}`, onclick: () => confirmRow(ed, tr) }, 'Remove')));
+      h('td', { class: 'col-actions' },
+        h('button', { class: 'btn btn--ghost btn--sm', type: 'button', 'data-rename': ed.email,
+          'aria-label': `Rename ${label}`, onclick: () => renameRow(ed, tr) }, 'Rename'),
+        self ? null : h('button', { class: 'btn btn--ghost btn--sm', type: 'button', 'data-email': ed.email,
+          'aria-label': `Remove ${label}`, onclick: () => confirmRow(ed, tr) }, 'Remove')));
     return tr;
   }
 
