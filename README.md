@@ -94,7 +94,7 @@ npx wrangler d1 migrations apply hobiahq-admin --remote
 
 **First, before any deploy from this branch, copy what the dashboard holds today.** Once a deploy uses `wrangler.toml`, bindings and plain-text variables that exist only in the dashboard stop applying. The contact form depends on some of them.
 
-1. Run `npx wrangler pages download config hobiahq` (it prints a `wrangler.toml` built from the dashboard), or open Pages, hobiahq, Settings, Bindings and Settings, Variables and Secrets.
+1. Open Pages, hobiahq, Settings, Bindings and Settings, Variables and Secrets. Or, **from an empty folder outside this repository**, run `npx wrangler pages download config hobiahq`: it writes a `wrangler.toml` built from the dashboard into the current folder, and run inside the repository it would replace the committed file. Copy values across by hand; never copy that downloaded file over this one.
 2. Copy the id of the existing `WAITLIST_KV` namespace into the commented `[[kv_namespaces]]` block in `wrangler.toml` and uncomment it. Use the real id; do not create a new namespace.
 3. For every **plain-text** variable listed there (for example `MAIL_FROM`, `MAIL_TO`, `ALLOWED_ORIGIN`, `RATE_MAX`, `MAIL_CONFIRM`, `WAITLIST_WEBHOOK`): copy non-sensitive ones into `[vars]` in `wrangler.toml`, and set anything sensitive again as a Secret. Variables already of type Secret keep working.
 4. Commit `wrangler.toml`.
@@ -118,7 +118,7 @@ Then:
 | `TURNSTILE_SECRET` | Secret | The Turnstile secret key. Also used by the form |
 | `ZEPTO_HOST` | Secret | Optional |
 
-**The deploy token expires.** Fine-grained GitHub tokens have an expiry date (at most a year). Write the date down where the team will see it, for example in the password manager entry and a calendar reminder a week before. When it expires, Publish still saves the article but the site is not rebuilt, and the editor shows "The site rebuild could not be started". To rotate: in GitHub, Settings, Developer settings, Fine-grained tokens, regenerate the token (or make a new one with the same single-repository "Actions: Read and write" access), then replace the `GITHUB_DEPLOY_TOKEN` secret with `npx wrangler pages secret put GITHUB_DEPLOY_TOKEN --project-name hobiahq` (or in the dashboard). Publish anything again, or run the Deploy workflow by hand, to rebuild.
+**The deploy token expires.** Fine-grained GitHub tokens have an expiry date. Write the date down where the team will see it, for example in the password manager entry and a calendar reminder a week before. When it expires, Publish still saves the article but the site is not rebuilt, and the editor shows "The site rebuild could not be started". To rotate: in GitHub, Settings, Developer settings, Fine-grained tokens, regenerate the token (or make a new one with the same single-repository "Actions: Read and write" access), then replace the `GITHUB_DEPLOY_TOKEN` secret with `npx wrangler pages secret put GITHUB_DEPLOY_TOKEN --project-name hobiahq` (or in the dashboard). Publish anything again, or run the Deploy workflow by hand, to rebuild.
 
 Do **not** set `ENVIRONMENT=dev` anywhere in production. It switches off the protections used for local work.
 

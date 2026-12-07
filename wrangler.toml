@@ -16,7 +16,7 @@ binding = "MEDIA"
 bucket_name = "hobiahq-media"
 
 # The contact form (functions/api/waitlist.js) uses the WAITLIST_KV namespace that was set up in the
-# dashboard. Copy its id from Settings > Bindings (or `npx wrangler pages download config hobiahq`),
+# dashboard. Copy its id from Settings > Bindings (or `npx wrangler pages download config hobiahq` run in an empty folder),
 # then uncomment this block BEFORE the first deploy from this file, or the form loses its KV binding.
 # [[kv_namespaces]]
 # binding = "WAITLIST_KV"
