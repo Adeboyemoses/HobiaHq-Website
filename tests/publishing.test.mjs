@@ -673,3 +673,25 @@ test('I1: publish, schedule and unpublish responses report a failed deploy', asy
     assert.equal(sb.deploy, 'failed');
   } finally { globalThis.fetch = realFetch; console.error = realErr; }
 });
+
+test('M1: scheduling an article at a redirected address keeps the redirect until it is due; the export never shadows a live article', async () => {
+  const env = env0();
+  let a = await pub(env, await ready(env, 'xa'));
+  a = await pub(env, await save(env, a, {}, 'xb'));
+  const at = Date.now() + HOUR;
+  const b = await ready(env, 'Other');
+  const bs = await save(env, b, {}, 'xa');
+  await pub(env, bs, { at: new Date(at).toISOString() });
+  assert.deepEqual(await redirects(env), [{ from: '/insights/xa/', to: '/insights/xb/' }], 'the old address still redirects while B is not public');
+  const later = await buildExport(env, new Date(at + 1000));
+  assert.ok(later.articles.some((x) => x.slug === 'xa'));
+  assert.deepEqual(later.redirects, [], 'a redirect from a live article address is never exported');
+  // Publishing now (not scheduling) at a redirected address removes the redirect row, as before.
+  const c = await ready(env, 'Third');
+  await pub(env, await save(env, c, {}, 'xz'));
+  let d = await pub(env, await ready(env, 'd1'));
+  d = await pub(env, await save(env, d, {}, 'd2'));
+  const e = await ready(env, 'Fourth');
+  await pub(env, await save(env, e, {}, 'd1'));
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM redirects WHERE from_path = ?').bind('/insights/d1/').first('n'), 0);
+});

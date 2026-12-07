@@ -62,10 +62,12 @@ export async function publishArticle(env, id, editor, { at, expectedUpdatedAt } 
     pruneStatement(env, id)
   ];
   // Redirects: old -> new; anything that pointed at old now points at new (no chains); nothing redirects away
-  // from the new address (no loops, and a reused address is never shadowed by a stale redirect).
+  // from the new address once it is public (no loops, and a reused address is never shadowed by a stale redirect).
+  // Scheduling keeps a redirect from the new address: it still serves until the article is due, and buildExport
+  // drops any redirect whose from-path is an exported article's address.
   if (moved) stmts.push(
     env.DB.prepare(`UPDATE redirects SET to_path = ?3 WHERE to_path = ?4 AND ${GUARD}`).bind(sid, row.updated_at, newPath, oldPath));
-  stmts.push(env.DB.prepare(`DELETE FROM redirects WHERE from_path = ?3 AND ${GUARD}`).bind(sid, row.updated_at, newPath));
+  if (!scheduled) stmts.push(env.DB.prepare(`DELETE FROM redirects WHERE from_path = ?3 AND ${GUARD}`).bind(sid, row.updated_at, newPath));
   if (moved) stmts.push(
     env.DB.prepare(`INSERT INTO redirects (from_path, to_path) SELECT ?3, ?4 WHERE ${GUARD} ON CONFLICT(from_path) DO UPDATE SET to_path = excluded.to_path`)
       .bind(sid, row.updated_at, oldPath, newPath));
@@ -143,9 +145,13 @@ export async function buildExport(env, now = new Date()) {
   const articles = results.map((r) => JSON.parse(r.live))
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   // Only redirects to an exported article: never reveal an upcoming address or redirect to a 404.
+  // Never one from an exported article's address: a stale redirect must not shadow a live article.
   const paths = new Set(articles.map((a) => articlePath(a.slug)));
   const { results: rs } = await env.DB.prepare('SELECT from_path, to_path FROM redirects ORDER BY from_path').all();
-  return { generated_at: ms, articles, redirects: rs.filter((r) => paths.has(r.to_path)).map((r) => ({ from: r.from_path, to: r.to_path })) };
+  return {
+    generated_at: ms, articles,
+    redirects: rs.filter((r) => paths.has(r.to_path) && !paths.has(r.from_path)).map((r) => ({ from: r.from_path, to: r.to_path }))
+  };
 }
 
 /**
