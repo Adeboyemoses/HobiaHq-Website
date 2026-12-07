@@ -6,7 +6,7 @@
  *
  *   login_codes  one live code per email: SHA-256(email:code), 10 minutes,
  *                5 attempts, deleted when used
- *   sessions     SHA-256 of a 32-byte random token, 7 days
+ *   sessions     SHA-256 of a 32-byte random token, 7 days, cookie on /api/admin
  */
 import { sendMail, emailShell } from './mail.js';
 
@@ -59,45 +59,65 @@ const codeHash = (email, code) => sha256Hex(`${email}:${code}`);
 /* Seed editors                                                        */
 /* ------------------------------------------------------------------ */
 
-// Remembers which (database, ADMIN_EMAILS) pairs this isolate has seeded.
-const seeded = new WeakMap();
-
+/**
+ * Seeds ADMIN_EMAILS as admins, but only into an empty editors table, so
+ * the first sign-in works on a fresh database and a removed admin is never
+ * added back. Called from the login path only.
+ */
 export async function ensureSeedEditors(env) {
+  if (await env.DB.prepare('SELECT 1 AS x FROM editors LIMIT 1').first()) return;
   const list = String(env.ADMIN_EMAILS || '');
-  if (!env.DB || seeded.get(env.DB) === list) return;
   const emails = [...new Set(list.split(',').map(normaliseEmail).filter((e) => EMAIL.test(e)))];
-  if (emails.length) {
-    const now = Date.now();
-    await env.DB.batch(emails.map((email) => env.DB
-      .prepare("INSERT OR IGNORE INTO editors (email, name, role, created_at) VALUES (?, ?, 'admin', ?)")
-      .bind(email, email.split('@')[0], now)));
-  }
-  seeded.set(env.DB, list);
+  if (!emails.length) return;
+  const now = Date.now();
+  await env.DB.batch(emails.map((email) => env.DB
+    .prepare("INSERT OR IGNORE INTO editors (email, name, role, created_at) VALUES (?, ?, 'admin', ?)")
+    .bind(email, email.split('@')[0], now)));
 }
 
 /* ------------------------------------------------------------------ */
 /* Codes                                                               */
 /* ------------------------------------------------------------------ */
 
+const HOUR_MS = 3600 * 1000;
+export const ISSUE_PER_HOUR = 5;
+export const VERIFY_PER_HOUR = 10;
+
+/* Rate-limit keys carry a hash of the address, never the address itself. */
+const emailKey = async (kind, email) => `${kind}:${await sha256Hex(`email:${email}`)}`;
+
 /**
- * Sends a code to a listed editor. For any other address it does the same
- * lookup and hashing, then sends nothing and writes nothing. It resolves
+ * Sends a code to a listed editor. Every address, listed or not, first
+ * passes the same per-address limit (5 an hour) and the same lookup; an
+ * unlisted address then gets nothing sent and no code written. It resolves
  * the same way either way; callers must answer identically.
+ *
+ * A new request never restores spent attempts: while a code is unexpired
+ * its attempt count carries over to the replacement, and once 5 attempts
+ * are used no new code is issued until it expires.
  */
 export async function requestLoginCode(env, email, ip) {
   email = normaliseEmail(email);
   if (!EMAIL.test(email)) return;
 
+  await ensureSeedEditors(env);
+  const allowed = await rateLimit(env, await emailKey('issue', email), ISSUE_PER_HOUR, HOUR_MS);
   const editor = await env.DB.prepare('SELECT email FROM editors WHERE email = ?').bind(email).first();
   const code = generateCode();
   const hash = await codeHash(email, code);
-  if (!editor) return;
+  if (!editor || !allowed) return;
 
-  await env.DB.prepare(
-    `INSERT INTO login_codes (email, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0)
-     ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash,
-       expires_at = excluded.expires_at, attempts = 0`
-  ).bind(email, hash, Date.now() + CODE_TTL_MS).run();
+  const now = Date.now();
+  const issued = await env.DB.prepare(
+    `INSERT INTO login_codes (email, code_hash, expires_at, attempts) VALUES (?1, ?2, ?3, 0)
+     ON CONFLICT(email) DO UPDATE SET
+       code_hash = excluded.code_hash,
+       expires_at = excluded.expires_at,
+       attempts = CASE WHEN login_codes.expires_at <= ?4 THEN 0 ELSE login_codes.attempts END
+     WHERE login_codes.expires_at <= ?4 OR login_codes.attempts < ?5
+     RETURNING email`
+  ).bind(email, hash, now + CODE_TTL_MS, now, MAX_ATTEMPTS).first();
+  if (!issued) return; // a live code has used all its attempts
 
   if (env.ENVIRONMENT === 'dev') console.log(`[dev] login code for ${email}: ${code}`);
 
@@ -121,10 +141,21 @@ export async function requestLoginCode(env, email, ip) {
   if (!sent) console.error('login code mail not sent', ip || '');
 }
 
+/**
+ * Listed and unlisted addresses, right or wrong codes, all issue the same
+ * statements up to the comparison: the per-address limit (10 an hour) and
+ * one conditional UPDATE. Dead or expired rows are left to be overwritten
+ * by the next issue.
+ */
 export async function verifyLoginCode(env, email, code) {
   email = normaliseEmail(email);
   code = String(code || '').trim();
   const now = Date.now();
+
+  if (!(await rateLimit(env, await emailKey('verify', email), VERIFY_PER_HOUR, HOUR_MS))) {
+    return { ok: false };
+  }
+  const candidate = await codeHash(email, code);
 
   // Count the attempt before comparing, atomically, so parallel guesses
   // cannot exceed the limit.
@@ -134,13 +165,7 @@ export async function verifyLoginCode(env, email, code) {
      RETURNING code_hash`
   ).bind(email, MAX_ATTEMPTS, now).first();
 
-  if (!row) {
-    // Expired or used up: clear it so a dead code never lingers.
-    await env.DB.prepare('DELETE FROM login_codes WHERE email = ? AND (expires_at <= ? OR attempts >= ?)')
-      .bind(email, now, MAX_ATTEMPTS).run();
-    return { ok: false };
-  }
-  if (!/^\d{6}$/.test(code) || !safeEqual(await codeHash(email, code), row.code_hash)) {
+  if (!row || !/^\d{6}$/.test(code) || !safeEqual(candidate, row.code_hash)) {
     return { ok: false };
   }
 
@@ -191,7 +216,7 @@ export async function destroySession(env, request) {
 }
 
 export function sessionCookie(token) {
-  const attrs = 'HttpOnly; Secure; SameSite=Strict; Path=/';
+  const attrs = 'HttpOnly; Secure; SameSite=Strict; Path=/api/admin';
   return token
     ? `${COOKIE}=${token}; ${attrs}; Max-Age=${SESSION_TTL_S}`
     : `${COOKIE}=; ${attrs}; Max-Age=0`;

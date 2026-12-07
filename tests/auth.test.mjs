@@ -12,6 +12,7 @@ import {
 import { verifyTurnstile } from '../shared/turnstile.js';
 import { onRequestPost as login } from '../functions/api/admin/login.js';
 import { onRequestPost as verify } from '../functions/api/admin/verify.js';
+import { onRequestPost as logout } from '../functions/api/admin/logout.js';
 import { onRequest as middleware } from '../functions/api/admin/_middleware.js';
 import { onRequestPost as waitlist } from '../functions/api/waitlist.js';
 
@@ -37,6 +38,7 @@ beforeEach(() => {
   realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     if (String(url).includes('zeptomail')) mails.push(JSON.parse(init.body));
+    if (String(url).includes('turnstile')) return Response.json({ success: true });
     return new Response('{}', { status: 200 });
   };
 });
@@ -166,7 +168,7 @@ function loginReq(email, ip = '9.9.9.9') {
 }
 
 test('(f) login: identical bodies for listed and unlisted, 6th request per IP is 429', async () => {
-  const env = makeEnv();
+  const env = makeEnv({ TURNSTILE_SECRET: 's' });
   const pending = [];
   const ctx = (email) => ({ request: loginReq(email), env, data: {}, waitUntil: (p) => pending.push(p) });
 
@@ -185,7 +187,7 @@ test('(f) login: identical bodies for listed and unlisted, 6th request per IP is
   assert.equal(sixth.status, 429);
   assert.deepEqual(await sixth.json(), { ok: false, error: 'rate_limited' });
 
-  const other = await login({ request: loginReq(LISTED, '8.8.8.8'), env, data: {} });
+  const other = await login({ request: loginReq(UNLISTED, '8.8.8.8'), env, data: {} });
   assert.equal(other.status, 200, 'other IPs unaffected');
 });
 
@@ -221,9 +223,8 @@ test('verify handler sets the session cookie', async () => {
   assert.equal(res.status, 200);
   const cookie = res.headers.get('Set-Cookie');
   assert.match(cookie, /^hobia_admin=[0-9a-f]{64}; /);
-  for (const part of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/', 'Max-Age=604800']) {
-    assert.ok(cookie.includes(part), part);
-  }
+  assert.deepEqual(cookie.split('; ').slice(1).sort(),
+    ['HttpOnly', 'Max-Age=604800', 'Path=/api/admin', 'SameSite=Strict', 'Secure']);
 });
 
 test('sessionCookie(null) clears the cookie', () => {
@@ -280,6 +281,165 @@ test('(h) verifyTurnstile fails closed when Cloudflare is unreachable', async ()
   assert.deepEqual(await verifyTurnstile({}, '', null), { ok: true });
   assert.deepEqual(await verifyTurnstile({ TURNSTILE_SECRET: 's' }, '', null),
     { ok: false, error: 'challenge_required' });
+});
+
+/* ------------------------------------------------------------------ */
+/* Review round 1                                                      */
+/* ------------------------------------------------------------------ */
+
+/* Counts every D1 statement prepared (each one runs once in this code). */
+function countingDb(db) {
+  const counter = { n: 0, sql: [] };
+  return {
+    counter,
+    db: {
+      prepare: (sql) => { counter.n++; counter.sql.push(sql.trim().split(/\s+/)[0]); return db.prepare(sql); },
+      batch: (stmts) => db.batch(stmts),
+      exec: (sql) => db.exec(sql)
+    }
+  };
+}
+
+test('verify: wrong code for listed and unlisted issues the same statements', async () => {
+  const env = makeEnv();
+  await requestLoginCode(env, LISTED, 'ip');
+  const code = codeFrom(mails[0]);
+  const wrong = code === '000000' ? '111111' : '000000';
+
+  const listed = countingDb(env.DB);
+  assert.deepEqual(await verifyLoginCode({ ...env, DB: listed.db }, LISTED, wrong), { ok: false });
+  const unlisted = countingDb(env.DB);
+  assert.deepEqual(await verifyLoginCode({ ...env, DB: unlisted.db }, UNLISTED, wrong), { ok: false });
+  assert.ok(listed.counter.n > 0);
+  assert.deepEqual(unlisted.counter.sql, listed.counter.sql);
+
+  // Expired code: still the same statements, and the row is left alone.
+  await env.DB.prepare('UPDATE login_codes SET expires_at = ?').bind(Date.now() - 1).run();
+  const expired = countingDb(env.DB);
+  assert.deepEqual(await verifyLoginCode({ ...env, DB: expired.db }, LISTED, code), { ok: false });
+  assert.deepEqual(expired.counter.sql, listed.counter.sql);
+});
+
+test('per-email issuance: 6th request for one address (any IP) sends nothing, same body', async () => {
+  const env = makeEnv({ TURNSTILE_SECRET: 's' });
+  const bodies = [];
+  for (const email of [LISTED, UNLISTED]) {
+    for (let i = 0; i < 6; i++) {
+      const res = await login({ request: loginReq(email, `10.0.${email.length}.${i}`), env, data: {} });
+      assert.equal(res.status, 200);
+      bodies.push(await res.text());
+    }
+  }
+  assert.equal(new Set(bodies).size, 1, 'limited and unlimited, listed and unlisted: same body');
+  assert.equal(mails.length, 5, 'listed address got 5 mails, not 6');
+  const { results } = await env.DB.prepare("SELECT count FROM rate_limits WHERE key LIKE 'issue:%' ORDER BY key").all();
+  assert.deepEqual(results.map((r) => r.count), [6, 6], 'counted the same for listed and unlisted');
+  const keys = (await env.DB.prepare('SELECT key FROM rate_limits').all()).results.map((r) => r.key).join(' ');
+  assert.ok(!keys.includes('@'), 'addresses are hashed in limit keys');
+});
+
+test('a re-request never restores attempts', async () => {
+  const env = makeEnv();
+  await requestLoginCode(env, LISTED, 'ip');
+  const first = codeFrom(mails[0]);
+  const wrong = (c) => (c === '000000' ? '111111' : '000000');
+
+  // 2 wrong, then a new code: it carries the 2 spent attempts.
+  await verifyLoginCode(env, LISTED, wrong(first));
+  await verifyLoginCode(env, LISTED, wrong(first));
+  await requestLoginCode(env, LISTED, 'ip');
+  assert.equal(mails.length, 2);
+  assert.equal(await env.DB.prepare('SELECT attempts FROM login_codes').first('attempts'), 2);
+  const second = codeFrom(mails[1]);
+  for (let i = 0; i < 3; i++) await verifyLoginCode(env, LISTED, wrong(second));
+
+  // 5 spent: a re-request issues nothing and the right code still fails.
+  await requestLoginCode(env, LISTED, 'ip');
+  assert.equal(mails.length, 2, 'no new code while the dead one is unexpired');
+  assert.deepEqual(await verifyLoginCode(env, LISTED, second), { ok: false });
+
+  // After expiry a fresh code with fresh attempts is issued.
+  await env.DB.prepare('UPDATE login_codes SET expires_at = ?').bind(Date.now() - 1).run();
+  await requestLoginCode(env, LISTED, 'ip');
+  assert.equal(mails.length, 3);
+  assert.equal(await env.DB.prepare('SELECT attempts FROM login_codes').first('attempts'), 0);
+  assert.equal((await verifyLoginCode(env, LISTED, codeFrom(mails[2]))).ok, true);
+});
+
+test('per-email verify cap: 10 an hour, then refused without touching codes', async () => {
+  const env = makeEnv();
+  for (let i = 0; i < 10; i++) await verifyLoginCode(env, LISTED, '123456');
+  await requestLoginCode(env, LISTED, 'ip');
+  const code = codeFrom(mails[0]);
+  assert.deepEqual(await verifyLoginCode(env, LISTED, code), { ok: false });
+  assert.equal(await env.DB.prepare('SELECT attempts FROM login_codes').first('attempts'), 0, 'codes untouched');
+  assert.equal(await count(env, 'sessions'), 0);
+  // Unlisted addresses are counted the same way.
+  for (let i = 0; i < 11; i++) await verifyLoginCode(env, UNLISTED, '123456');
+  const { results } = await env.DB.prepare("SELECT count FROM rate_limits WHERE key LIKE 'verify:%'").all();
+  assert.deepEqual(results.map((r) => r.count).sort(), [11, 11]);
+});
+
+test('verify handler: 31st request from one IP in an hour is 429', async () => {
+  const env = makeEnv();
+  const req = (i) => new Request('https://hobiahq.com/api/admin/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '7.7.7.7' },
+    body: JSON.stringify({ email: `p${i}@example.com`, code: '123456' })
+  });
+  for (let i = 0; i < 30; i++) assert.equal((await verify({ request: req(i), env, data: {} })).status, 400);
+  const res = await verify({ request: req(99), env, data: {} });
+  assert.equal(res.status, 429);
+  assert.deepEqual(await res.json(), { ok: false, error: 'rate_limited' });
+});
+
+test('admin login fails closed without TURNSTILE_SECRET unless dev; contact form unchanged', async () => {
+  const env = makeEnv();
+  const res = await login({ request: loginReq(LISTED), env, data: {} });
+  assert.equal(res.status, 503);
+  assert.deepEqual(await res.json(), { ok: false, error: 'challenge_unavailable' });
+  assert.equal(mails.length, 0);
+  assert.equal(await count(env, 'rate_limits'), 0);
+
+  const dev = await login({ request: loginReq(LISTED), env: makeEnv({ ENVIRONMENT: 'dev' }), data: {} });
+  assert.equal(dev.status, 200);
+
+  const contact = await waitlist({
+    request: new Request('https://hobiahq.com/api/waitlist', { method: 'POST', body: JSON.stringify({ email: 'a@example.com' }) }),
+    env: {}
+  });
+  assert.deepEqual(await contact.json(), { ok: true, queued: true });
+});
+
+test('seeding only fills an empty editors table; removed admins stay removed', async () => {
+  const env = makeEnv();
+  await ensureSeedEditors(env);
+  await env.DB.prepare('DELETE FROM editors WHERE email = ?').bind(LISTED).run();
+  await env.DB.prepare("INSERT INTO editors (email, name, role, created_at) VALUES ('new@hobiahq.com', 'new', 'editor', 1)").run();
+  // A changed ADMIN_EMAILS value defeats any per-isolate cache: only the table decides.
+  const again = { ...env, ADMIN_EMAILS: `${env.ADMIN_EMAILS},` };
+  await ensureSeedEditors(again);
+  await requestLoginCode(again, LISTED, 'ip');
+  const { results } = await env.DB.prepare('SELECT email FROM editors ORDER BY email').all();
+  assert.deepEqual(results.map((r) => r.email), ['new@hobiahq.com', 'second@hobiahq.com']);
+  assert.equal(mails.length, 0);
+});
+
+test('logout clears the cookie with no or an expired session, and the middleware lets it through', async () => {
+  const env = makeEnv();
+  const next = async () => new Response('next');
+  const mw = await middleware({
+    request: new Request('https://hobiahq.com/api/admin/logout', { method: 'POST', headers: { 'X-Hobia-Admin': '1' } }),
+    env, data: {}, next
+  });
+  assert.equal(await mw.text(), 'next');
+
+  for (const token of [null, 'a'.repeat(64)]) {
+    const res = await logout({ request: cookieReq(token, { method: 'POST' }), env, data: {} });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('Set-Cookie'), /^hobia_admin=; .*Max-Age=0/);
+    assert.ok(res.headers.get('Set-Cookie').includes('Path=/api/admin'));
+  }
 });
 
 test('waitlist honeypot still answers queued', async () => {

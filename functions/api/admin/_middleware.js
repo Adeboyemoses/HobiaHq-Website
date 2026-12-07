@@ -1,18 +1,18 @@
 /**
  * Guards every /api/admin/* route.
  *
- *   login, verify, config     open (no session)
- *   export, deployed, due     session, or Authorization: Bearer <BUILD_TOKEN>
- *   everything else           session
+ *   login, verify, config, logout   open (no session)
+ *   export, deployed, due           session, or Authorization: Bearer <BUILD_TOKEN>
+ *   everything else                 session
  *
  * Every non-GET request without a build token also needs X-Hobia-Admin: 1
  * (CSRF: a cross-site form cannot set a custom header).
  * Sets context.data.editor to { email, name, role } or null.
  */
-import { ensureSeedEditors, getSession, safeEqual } from '../../../shared/auth.js';
+import { getSession, safeEqual } from '../../../shared/auth.js';
 import { json } from '../../../shared/http.js';
 
-const OPEN = new Set(['login', 'verify', 'config']);
+const OPEN = new Set(['login', 'verify', 'config', 'logout']);
 const BUILD = new Set(['export', 'deployed', 'due']);
 
 export async function onRequest(context) {
@@ -29,7 +29,6 @@ export async function onRequest(context) {
     return json({ ok: false, error: 'csrf' }, 403);
   }
 
-  await ensureSeedEditors(env);
   if (OPEN.has(route)) return next();
 
   const editor = await getSession(env, request);
