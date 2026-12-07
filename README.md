@@ -50,6 +50,8 @@ Markdown files are no longer the source of articles.
 2. Create an article, write it, and save. Saving keeps it as a draft.
 3. Publish it, or schedule it for a date. The site rebuilds and the article goes live.
 
+Each person's name on the Editors page is the author shown on the articles they create. People added from `ADMIN_EMAILS` start with the part of their email before the @ as their name, so an admin should use **Rename** on the Editors page to set real names before anyone publishes. Renaming does not change articles already written: their author is set in each article.
+
 Only people on the editors list can sign in. If every editor is deleted, the next sign-in request adds the addresses in `ADMIN_EMAILS` back as admins.
 
 ### If an editor is locked out of sign-in
