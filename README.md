@@ -2,118 +2,132 @@
 
 The Hobia company website. Version 2, December 2026, built on the Hobia brand guidelines v1.0.
 
-It is a static site. A small script turns the page copy and the Markdown articles into plain HTML in `dist/`, and Cloudflare Pages serves that folder. There is no database and no server to keep running. The contact form and the admin sign-in are three small Cloudflare Pages Functions.
+It is a static site with a small admin. A build script turns the page copy and the published articles into plain HTML in `dist/`, and Cloudflare Pages serves that folder. Articles are written in the admin at `/admin`. They live in a Cloudflare D1 database and images live in an R2 bucket. The contact form and the admin run as Cloudflare Pages Functions.
 
-## Important: the deploy command has changed
+## Deploying
 
-The old site was deployed from the repository root. This one must be **built first**, and the `dist` folder is what gets deployed.
+The site must be **built first**, and the `dist` folder is what gets deployed. The build fetches the published articles from `/api/admin/export` with `BUILD_TOKEN`.
 
 ```bash
 npm install          # once
 npm run deploy       # builds, then runs: wrangler pages deploy dist
 ```
 
-If you run `wrangler pages deploy .` out of habit, the live site will break, because the root no longer contains an `index.html`.
+If you run `wrangler pages deploy .` out of habit, the live site will break, because the root has no `index.html`.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `npm run build` | Builds the public site into `dist/`. Draft articles are left out |
-| `npm run build:drafts` | Same, but includes drafts so you can read them. Draft pages are marked noindex |
-| `npm run preview` | Builds with drafts and serves the site locally with the functions running |
-| `npm run deploy` | Builds without drafts and deploys `dist/` to Cloudflare Pages |
+| `npm run build` | Builds the admin app and the public site into `dist/`. Needs `BUILD_TOKEN` and a live export endpoint |
+| `npm run dev` | Builds from the test export in `tests/fixtures/export.json` and serves `dist/` locally with the functions running |
+| `npm test` | Runs all tests |
+| `npm run deploy` | Builds and deploys `dist/` to Cloudflare Pages |
 
 ## What is where
 
 | Path | What it holds |
 |---|---|
-| `content/insights/*.md` | The articles. One file each |
 | `src/pages.mjs` | The words on Home, Companies, About, Careers and Contact |
 | `src/site.mjs` | Company facts (`SITE`), the menu, the page shell, SEO tags and structured data |
 | `src/styles.css`, `src/app.js` | Design and the small script for the menu, reveal and form |
 | `build.mjs` | The build: pages, articles, sitemap, feed, robots.txt, llms.txt, share images |
-| `public/` | Copied to the site as it is: logo files, fonts, favicons, `_headers`, `_redirects`, the admin |
-| `public/admin/` | The admin screen (Decap CMS 3.19.0, kept in this repo) and its `config.yml` |
-| `functions/api/waitlist.js` | The contact and careers form. Same address and settings as the old waitlist |
-| `functions/api/auth.js`, `callback.js` | GitHub sign-in for the admin |
-| `.github/workflows/deploy.yml` | Builds and deploys on every push to `main` |
+| `shared/` | Code used by both the build and the functions: article rules, rendering, mail, sign-in, publishing |
+| `functions/api/admin/` | The admin API: sign-in, editors, articles, images, publish, export |
+| `functions/api/waitlist.js` | The contact and careers form |
+| `admin-src/` | The admin app. `scripts/build-admin.mjs` bundles it into `dist/admin/` |
+| `migrations/` | The D1 database schema |
+| `scripts/` | `build-admin.mjs` and `import-articles.mjs` |
+| `tests/` | The test suite |
+| `public/` | Copied to the site as it is: logo files, fonts, favicons, `_headers`, `_redirects` |
+| `.github/workflows/deploy.yml` | Builds and deploys on every push to `main`, then marks scheduled articles live |
 
-## Publishing an article
+## Writing an article
 
-There are two ways. Both end in the same place: a Markdown file in `content/insights/`.
+Markdown files are no longer the source of articles.
 
-### In the admin screen
+1. Go to `https://hobiahq.com/admin` and sign in with your email. You get a code by email.
+2. Create an article, write it, and save. Saving keeps it as a draft.
+3. Publish it, or schedule it for a date. The site rebuilds and the article goes live.
 
-1. Go to `https://hobiahq.com/admin/` and sign in with GitHub.
-2. Choose **Insights**, then **New Article**.
-3. Fill in the title, summary, date, topics and body. Add two or three "In short" points.
-4. Leave **Draft** on and save. The article is stored but not on the website.
-5. When it is ready, turn **Draft** off and save. The site rebuilds and the article is live in about a minute.
+Only people on the editors list can sign in. If every editor is deleted, the next sign-in request adds the addresses in `ADMIN_EMAILS` back as admins.
 
-Only people with write access to the GitHub repository can sign in and publish.
+## Cloudflare setup (about 20 minutes)
 
-### As a file
+Do these in order. Steps 1 to 4 are safe to do before anything changes on the live site.
 
-Create `content/insights/your-article-address.md`. The file name becomes the web address.
+**1. Create the database.**
 
-```markdown
----
-title: What the reader will learn, in sentence case
-description: One or two plain sentences, about 120 to 160 characters.
-date: 2027-01-15
-author: Olubukola Adeboye
-tags:
-  - Product
-takeaways:
-  - First point in one sentence.
-  - Second point in one sentence.
-draft: true
----
-
-The article, in Markdown. Use `##` for section headings.
+```bash
+npx wrangler d1 create hobiahq-admin
 ```
 
-Set `draft: false` (or remove the line) and push to publish.
+Paste the `database_id` it prints into `wrangler.toml`, replacing `REPLACE_WITH_ID`.
+
+**2. Create the image bucket.**
+
+```bash
+npx wrangler r2 bucket create hobiahq-media
+```
+
+**3. Apply the migrations to the live database.**
+
+```bash
+npx wrangler d1 migrations apply hobiahq-admin --remote
+```
+
+**4. Bind and configure the Pages project.** In Cloudflare: Pages, the hobiahq project, Settings.
+
+Bindings:
+
+| Type | Name | Points to |
+|---|---|---|
+| D1 database | `DB` | `hobiahq-admin` |
+| R2 bucket | `MEDIA` | `hobiahq-media` |
+
+Variables and secrets (Production):
+
+| Name | Type | Value |
+|---|---|---|
+| `ADMIN_EMAILS` | text | The two writers' emails, separated by commas |
+| `BUILD_TOKEN` | secret | Run `openssl rand -hex 32`. Use the same value in GitHub secrets |
+| `GITHUB_REPO` | text | `Adeboyemoses/HobiaHq-Website` |
+| `GITHUB_DEPLOY_TOKEN` | secret | A fine-grained GitHub token for this one repository, with only "Actions: Read and write" |
+| `ZEPTO_TOKEN`, `MAIL_FROM`, `MAIL_TO` | as before | Already set for the contact form. See the form section below |
+| `TURNSTILE_SECRET` | secret | New for the admin sign-in. Also used by the form |
+| `TURNSTILE_SITE_KEY` | text | The Turnstile site key. Also set it as `TURNSTILE_SITE_KEY` at build time (or in `src/site.mjs`) for the forms |
+| `ZEPTO_HOST` | text | Optional |
+
+Do **not** set `ENVIRONMENT=dev` in production. It switches off the protections used for local work.
+
+In GitHub, add the repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `BUILD_TOKEN` (the same value as in Cloudflare).
+
+**5. Cut over, in this order.** The build needs the export endpoint, so the functions must be live before the new build runs.
+
+1. From this branch, put the functions live. The normal build cannot run yet, because the export endpoint does not exist. Build from an empty export instead. This loses nothing, because every existing article is a draft.
+
+   ```bash
+   echo '{"generated_at":1,"articles":[],"redirects":[]}' > /tmp/empty-export.json
+   node scripts/build-admin.mjs && node build.mjs --local /tmp/empty-export.json
+   npx wrangler pages deploy dist
+   ```
+
+2. Import the old articles as drafts: `node scripts/import-articles.mjs --remote`
+3. Check the export works. It should print JSON with an `articles` list:
+
+   ```bash
+   curl -H "Authorization: Bearer $BUILD_TOKEN" https://hobiahq.com/api/admin/export
+   ```
+
+4. Merge to `main`. The workflow builds from the export and deploys.
+
+**6. First sign-in.** Open `https://hobiahq.com/admin`, enter an address from `ADMIN_EMAILS`, then enter the code that arrives by email.
+
+**7. Clean up after the cutover.** Once the production import is confirmed in the admin, delete `content/insights/` and remove `gray-matter` from `package.json`. Delete `scripts/import-articles.mjs` and `tests/import.test.mjs` too, because they need both.
 
 ### The three launch drafts
 
-`why-we-call-hobia-a-host.md`, `four-tools-no-conversation.md` and `built-for-here.md` are drafts. They are not on the public site. Read them with `npm run preview`, edit them, and turn Draft off one by one. The author is set to "Hobia". Put a person's name there only once that person has read and approved the piece.
-
-### If every editor is deleted
-
-The editors list lives in the database. If every editor is removed, the next login request seeds the addresses in `ADMIN_EMAILS` back in as admins, so you can always get back in.
-
-## Setting up the admin sign-in (once, about ten minutes)
-
-The admin needs three things: a GitHub OAuth App, two secrets in Cloudflare, and automatic deploys.
-
-**1. Create the GitHub OAuth App.** In GitHub: Settings, Developer settings, OAuth Apps, New OAuth App.
-
-| Field | Value |
-|---|---|
-| Application name | Hobia website admin |
-| Homepage URL | `https://hobiahq.com` |
-| Authorization callback URL | `https://hobiahq.com/api/callback` |
-
-Create it, then generate a client secret. Keep the Client ID and the secret.
-
-**2. Add the secrets in Cloudflare.** Pages, the hobiahq project, Settings, Variables and Secrets, Production:
-
-| Name | Value |
-|---|---|
-| `GITHUB_CLIENT_ID` | the Client ID |
-| `GITHUB_CLIENT_SECRET` | the client secret (as a Secret) |
-| `GITHUB_SCOPE` | optional. `public_repo` if the repository is public. Leave unset for a private repository |
-
-Redeploy after adding them.
-
-**3. Make saving publish.** When you save in the admin it commits to GitHub. Something then has to rebuild the site. Pick one:
-
-- **GitHub Actions (works with any Pages project).** In GitHub: Settings, Secrets and variables, Actions. Add `CLOUDFLARE_API_TOKEN` (a Cloudflare token with the "Cloudflare Pages: Edit" permission) and `CLOUDFLARE_ACCOUNT_ID`. The workflow in `.github/workflows/deploy.yml` does the rest. If your Pages project is not called `hobiahq`, add a repository variable `CF_PAGES_PROJECT` with its name.
-- **Cloudflare's own GitHub connection.** Only if the Pages project was created from this repository. Set the build command to `npm run build` and the output folder to `dist`, then delete `.github/workflows/deploy.yml` so the site is not deployed twice.
-
-`public/admin/config.yml` names the repository (`Adeboyemoses/HobiaHq-Website`) and the branch (`main`). Change both there if the repository moves.
+`why-we-call-hobia-a-host`, `four-tools-no-conversation` and `built-for-here` are imported as drafts. Open them in the admin, edit them and publish them one by one. The author is set to "Hobia". Put a person's name there only once that person has read and approved the piece.
 
 ## The form
 
@@ -167,5 +181,5 @@ A plain statement about `llms.txt`: it is a proposed convention, and the large A
 ## Known gaps
 
 - There is no privacy notice page. The form collects names and email addresses, so one should be written and reviewed by counsel before launch.
-- The admin sign-in could not be tested end to end here, because it needs the real GitHub OAuth App. The admin page loads and the two functions pass their tests with a simulated GitHub.
+- The admin sign-in and the publish flow are tested with a simulated database and mail service. Try them once on the real site after the cutover.
 - "Launching in 2027" on the Phaneum panel and the two leadership titles on the About page should be checked before going live.
