@@ -1,6 +1,8 @@
 // Pure article rules: no D1, no Node APIs, so the admin bundle can import this too.
 
 export const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+export const COVER_KEY_RE = /^[a-f0-9]{64}\.(webp|jpe?g|png)$/;
+const isDim = (v) => Number.isInteger(v) && v > 0 && v <= 10000;
 export const LIMITS = { title: 200, description: 400, tags: 10, tag: 40, takeaways: 6, takeaway: 300, body: 200000, slug: 80 };
 
 /** Error message, or null when the slug is fine. */
@@ -34,9 +36,9 @@ export function validateDoc(doc) {
   list('tags', LIMITS.tags, LIMITS.tag); list('takeaways', LIMITS.takeaways, LIMITS.takeaway);
   if (doc.cover !== null) {
     const c = doc.cover;
-    const ok = c && typeof c === 'object' && !Array.isArray(c) && isStr(c.key) && c.key && c.key.length <= 300 && isStr(c.alt) && c.alt.length <= 300 &&
-      Number.isFinite(c.width) && Number.isFinite(c.height);
-    if (!ok) m.push('cover must be empty or have key, alt, width and height.');
+    const ok = c && typeof c === 'object' && !Array.isArray(c) && isStr(c.key) && COVER_KEY_RE.test(c.key) && isStr(c.alt) && c.alt.length <= 300 &&
+      isDim(c.width) && isDim(c.height);
+    if (!ok) m.push('cover must be empty or have a valid image key, alt text, and width and height (whole numbers up to 10000).');
   }
   if (doc.canonical !== null) {
     let ok = false;

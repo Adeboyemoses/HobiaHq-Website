@@ -11,7 +11,7 @@ const share = (slug, title) => {
 };
 
 const cover = c => c && c.key
-  ? `\n<figure class="art__cover"><img src="/media/${esc(c.key)}" alt="${esc(c.alt || '')}" width="${Number(c.width) || ''}" height="${Number(c.height) || ''}" fetchpriority="high" style="width:100%;height:auto"></figure>`
+  ? `\n<figure class="art__cover"><img src="/media/${esc(c.key)}" alt="${esc(c.alt || '')}" width="${Number(c.width) || ''}" height="${Number(c.height) || ''}" fetchpriority="high"></figure>`
   : '';
 
 /** doc: ArticleDoc. opts: { slug, updated? 'YYYY-MM-DD' (defaults to doc.date), draft? boolean }. */

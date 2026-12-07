@@ -11,7 +11,7 @@
       "tags": ["Product", "Notes"],
       "takeaways": ["Covers are served from /media.", "The share image uses the cover."],
       "body": "The first paragraph of a realistic article.\n\n## A section\n\nSome more text with a [link](https://hobiahq.com).\n",
-      "cover": { "key": "covers/shop-counter.jpg", "alt": "A shop counter at dusk", "width": 1600, "height": 900 },
+      "cover": { "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg", "alt": "A shop counter at dusk", "width": 1600, "height": 900 },
       "canonical": null,
       "noindex": false
     },

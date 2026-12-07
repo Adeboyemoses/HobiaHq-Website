@@ -14,7 +14,7 @@ const ED = { email: 'ed@hobiahq.com', name: 'Ed', role: 'editor' };
 const env0 = () => ({ DB: createD1() });
 const goodDoc = (over = {}) => ({
   title: 'T', description: 'd', date: '2026-12-07', author: 'Ed', tags: [], takeaways: [], body: 'hi',
-  cover: { key: 'k.webp', alt: 'a cover', width: 10, height: 10 }, canonical: null, noindex: false, ...over
+  cover: { key: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.webp', alt: 'a cover', width: 10, height: 10 }, canonical: null, noindex: false, ...over
 });
 
 test('validateSlug table', () => {
@@ -90,6 +90,14 @@ test('versions are pruned to 30', async () => {
   const v = await listVersions(env, a.id);
   assert.equal(v.length, 30);
   assert.ok(v[0].id > v[29].id); // newest first
+});
+
+test('validateDoc rejects cover values that could inject markup', () => {
+  const k = goodDoc().cover.key;
+  for (const cover of [{ key: '../x"><script>', alt: 'a', width: 1, height: 1 }, { key: k, alt: 'a', width: '1"><i>', height: 1 },
+    { key: k, alt: 'a', width: 1, height: 10001 }, { key: k, alt: 'a', width: 0, height: 1 }, { key: k, alt: 'a', width: 1.5, height: 1 }])
+    assert.ok(validateDoc(goodDoc({ cover })).length > 0, JSON.stringify(cover));
+  assert.deepEqual(validateDoc(goodDoc({ cover: null })), []);
 });
 
 test('checklist blocks on missing cover and empty-alt images', () => {

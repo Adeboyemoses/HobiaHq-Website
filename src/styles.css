@@ -143,6 +143,7 @@ dt{color:var(--slate);padding-top:4px}
 .prose code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em;background:var(--white);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
 .prose pre{background:var(--ink);color:var(--paper);padding:20px;border-radius:4px;overflow:auto}.prose pre code{background:none;border:0;padding:0;color:inherit}
 .prose table{width:100%;border-collapse:collapse;font-size:16px}.prose th,.prose td{text-align:left;padding:10px 12px 10px 0;border-bottom:1px solid var(--line)}
+.art__cover{margin:28px 0 0}.art__cover img{width:100%;height:auto;border-radius:4px}
 .short{background:var(--white);border:1px solid var(--line);border-radius:4px;padding:24px 28px}
 .short h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--green);margin:0 0 10px}
 .short ul{font-size:17px;line-height:1.55}

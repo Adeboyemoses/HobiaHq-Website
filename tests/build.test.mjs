@@ -7,7 +7,8 @@ import { spawnSync } from 'node:child_process';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const FIXTURE = path.join(ROOT, 'tests/fixtures/export.json');
-const run = (args, env = {}) => spawnSync('node', ['build.mjs', ...args], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env } });
+const META = fs.mkdtempSync(path.join(os.tmpdir(), 'hobia-meta-'));
+const run = (args, env = {}) => spawnSync('node', ['build.mjs', ...args], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, BUILD_META_DIR: META, ...env } });
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hobia-build-'));
 const read = (d, p) => fs.readFileSync(path.join(d, p), 'utf8');
 
@@ -19,12 +20,12 @@ test('builds the fixture export', () => { assert.equal(res.status, 0, res.stderr
 test('cover article: page, og:image, hero and JSON-LD image', () => {
   const html = read(out, 'insights/built-with-a-cover/index.html');
   assert.match(html, /<h1>Built with a cover image<\/h1>/);
-  assert.match(html, /<meta property="og:image" content="https:\/\/hobiahq\.com\/media\/covers\/shop-counter\.jpg">/);
-  assert.match(html, /<meta name="twitter:image" content="https:\/\/hobiahq\.com\/media\/covers\/shop-counter\.jpg">/);
-  assert.match(html, /<img src="\/media\/covers\/shop-counter\.jpg" alt="A shop counter at dusk" width="1600" height="900" fetchpriority="high"/);
+  assert.match(html, /<meta property="og:image" content="https:\/\/hobiahq\.com\/media\/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\.jpg">/);
+  assert.match(html, /<meta name="twitter:image" content="https:\/\/hobiahq\.com\/media\/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\.jpg">/);
+  assert.match(html, /<img src="\/media\/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\.jpg" alt="A shop counter at dusk" width="1600" height="900" fetchpriority="high"/);
   const ld = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map(m => JSON.parse(m[1]));
   const post = ld.flatMap(j => j['@graph'] || [j]).find(n => n['@type'] === 'BlogPosting');
-  assert.equal(post.image, 'https://hobiahq.com/media/covers/shop-counter.jpg');
+  assert.equal(post.image, 'https://hobiahq.com/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg');
   assert.ok(!fs.existsSync(path.join(out, 'assets/og/built-with-a-cover.png')));
 });
 
@@ -51,13 +52,13 @@ test('feed, sitemap, markdown and redirects', () => {
   assert.match(read(out, 'sitemap.xml'), /https:\/\/hobiahq\.com\/insights\/built-with-a-cover\//);
   assert.match(read(out, 'insights/built-with-a-cover.md'), /^# Built with a cover image/);
   const r = read(out, '_redirects');
-  assert.ok(r.includes('/blog          /insights/           301\n') || r.includes('/blog '));
+  assert.ok(r.split('\n').includes('/blog          /insights/           301'));
   assert.match(r, /^\/insights\/old-name\/ \/insights\/built-with-a-cover\/ 301$/m);
   assert.ok(r.split('\n').every(l => !l.includes('301/insights')));
 });
 
 test('generated_at is persisted for the deploy step', () => {
-  assert.equal(fs.readFileSync(path.join(ROOT, '.build/export-generated-at'), 'utf8').trim(), '1796601600000');
+  assert.equal(fs.readFileSync(path.join(META, 'export-generated-at'), 'utf8').trim(), '1796601600000');
 });
 
 test('unreachable export URL exits non-zero after 3 attempts', () => {
@@ -68,11 +69,11 @@ test('unreachable export URL exits non-zero after 3 attempts', () => {
 
 test('invalid exports fail with a clear message', () => {
   const bad = (obj) => { const f = path.join(tmp(), 'bad.json'); fs.writeFileSync(f, JSON.stringify(obj)); return run(['--local', f, '--out', tmp()]); };
-  let r = bad({ articles: [] });
+  let r = bad({ generated_at: 1, articles: [] });
   assert.notEqual(r.status, 0); assert.match(r.stderr, /redirects/);
-  r = bad({ articles: [{ slug: 'x', title: 't', date: '2026-01-01' }], redirects: [] });
+  r = bad({ generated_at: 1, articles: [{ slug: 'x', title: 't', date: '2026-01-01' }], redirects: [] });
   assert.notEqual(r.status, 0); assert.match(r.stderr, /description/);
-  r = bad({ articles: [], redirects: [{ from: '/evil', to: '/insights/x/' }] });
+  r = bad({ generated_at: 1, articles: [], redirects: [{ from: '/evil', to: '/insights/x/' }] });
   assert.notEqual(r.status, 0); assert.match(r.stderr, /\/insights\//);
 });
 
@@ -81,4 +82,45 @@ test('an empty export builds', () => {
   const o = tmp(); const r = run(['--local', f, '--out', o]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(read(o, 'insights/index.html'), /first article is on its way/);
+});
+
+const good = () => JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
+const buildWith = (obj, env) => { const f = path.join(tmp(), 'x.json'); fs.writeFileSync(f, JSON.stringify(obj)); return run(['--local', f, '--out', tmp()], env); };
+const withCover = (c) => { const x = good(); x.articles[0].cover = c; return x; };
+const KEY = fixtureKey();
+function fixtureKey() { return good().articles[0].cover.key; }
+
+test('cover fields that could inject markup fail the build', () => {
+  for (const c of [{ key: '../x"><script>', alt: 'a', width: 1, height: 1 }, { key: KEY, alt: 'a', width: '1"><i>', height: 1 },
+    { key: KEY, alt: 'a', width: 1, height: 20000 }, { key: KEY, alt: 'a', width: 1.5, height: 1 }, { key: KEY, alt: 5, width: 1, height: 1 }]) {
+    const r = buildWith(withCover(c)); assert.notEqual(r.status, 0, JSON.stringify(c)); assert.match(r.stderr, /cover/);
+  }
+});
+
+test('generated_at must be valid and no stale file is left', () => {
+  fs.writeFileSync(path.join(META, 'export-generated-at'), '999');
+  for (const v of [undefined, 'abc', 0, -5, null]) {
+    const x = good(); if (v === undefined) delete x.generated_at; else x.generated_at = v;
+    const r = buildWith(x); assert.notEqual(r.status, 0); assert.match(r.stderr, /generated_at/);
+    assert.ok(!fs.existsSync(path.join(META, 'export-generated-at')));
+  }
+});
+
+test('cover markup has no inline style', () => {
+  const html = read(out, 'insights/built-with-a-cover/index.html');
+  const fig = html.match(/<figure class="art__cover">[\s\S]*?<\/figure>/)[0];
+  assert.ok(!fig.includes('style='));
+});
+
+test('canonical, date, slug and redirect checks', () => {
+  let x = good(); x.articles[0].canonical = 'http://example.com/a'; assert.match(buildWith(x).stderr, /canonical/);
+  x = good(); x.articles[0].date = '2026-02-31'; assert.match(buildWith(x).stderr, /date/);
+  x = good(); x.articles[0].slug = 'Bad Slug'; assert.match(buildWith(x).stderr, /slug/);
+  x = good(); x.redirects.push({ ...x.redirects[0], to: '/insights/plain-no-cover/' }); assert.match(buildWith(x).stderr, /duplicate/);
+  x = good(); x.redirects = [{ from: '/insights/plain-no-cover/', to: '/insights/built-with-a-cover/' }]; assert.match(buildWith(x).stderr, /article address/);
+});
+
+test('non-numeric retry delay falls back and still fails after 3 attempts', () => {
+  const r = run(['--out', tmp()], { EXPORT_URL: 'http://127.0.0.1:9/export', BUILD_RETRY_DELAY_MS: 'abc' });
+  assert.notEqual(r.status, 0);
 });

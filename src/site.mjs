@@ -74,14 +74,14 @@ ${page.noindex ? '<meta name="robots" content="noindex, follow">' : '<meta name=
 <meta property="og:title" content="${esc(page.title)}">
 <meta property="og:description" content="${esc(page.description)}">
 <meta property="og:url" content="${abs(page.path)}">
-<meta property="og:image" content="${image}">
-<meta property="og:image:width" content="${page.imageWidth || 1200}">
-<meta property="og:image:height" content="${page.imageHeight || 630}">
+<meta property="og:image" content="${esc(image)}">
+<meta property="og:image:width" content="${esc(page.imageWidth || 1200)}">
+<meta property="og:image:height" content="${esc(page.imageHeight || 630)}">
 <meta property="og:locale" content="${SITE.locale}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${esc(page.title)}">
 <meta name="twitter:description" content="${esc(page.description)}">
-<meta name="twitter:image" content="${image}">
+<meta name="twitter:image" content="${esc(image)}">
 ${page.head || ''}
 <link rel="alternate" type="application/atom+xml" title="${SITE.name} Insights" href="/insights/feed.xml">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">

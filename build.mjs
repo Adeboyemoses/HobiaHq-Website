@@ -20,10 +20,11 @@ async function loadExport() {
   const local = flag('--local');
   if (local) return JSON.parse(fs.readFileSync(local, 'utf8'));
   const url = process.env.EXPORT_URL || 'https://hobiahq.com/api/admin/export';
-  let delay = Number(process.env.BUILD_RETRY_DELAY_MS ?? 1000), last;
+  let delay = Number(process.env.BUILD_RETRY_DELAY_MS), last;
+  if (!Number.isFinite(delay) || delay < 0 || process.env.BUILD_RETRY_DELAY_MS === '' || process.env.BUILD_RETRY_DELAY_MS == null) delay = 1000;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      const r = await fetch(url, { headers: { Authorization: `Bearer ${process.env.BUILD_TOKEN || ''}` } });
+      const r = await fetch(url, { headers: { Authorization: `Bearer ${process.env.BUILD_TOKEN || ''}` }, signal: AbortSignal.timeout(30000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return await r.json();
     } catch (e) {
@@ -33,20 +34,48 @@ async function loadExport() {
   }
   return fail(`could not fetch the export from ${url} (${last?.message})`);
 }
+const COVER_KEY_RE = /^[a-f0-9]{64}\.(webp|jpe?g|png)$/;
+const isDim = v => Number.isInteger(v) && v > 0 && v <= 10000;
+const realDate = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v + 'T00:00:00Z')) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
 function validateExport(x) {
   if (!x || typeof x !== 'object' || Array.isArray(x)) fail('the export must be a JSON object');
+  if (typeof x.generated_at !== 'number' || !Number.isFinite(x.generated_at) || x.generated_at <= 0) fail('the export "generated_at" must be a positive number (epoch ms)');
   if (!Array.isArray(x.articles)) fail('the export has no "articles" array');
   if (!Array.isArray(x.redirects)) fail('the export has no "redirects" array');
-  x.articles.forEach((a, i) => { for (const k of ['slug', 'title', 'description', 'date']) if (!a || !a[k]) fail(`article #${i + 1}${a?.slug ? ` (${a.slug})` : ''} is missing "${k}"`); });
-  x.redirects.forEach((r, i) => { for (const k of ['from', 'to']) if (typeof r?.[k] !== 'string' || !r[k].startsWith('/insights/') || /\s/.test(r[k])) fail(`redirect #${i + 1} "${k}" must be a path starting with /insights/ (got ${JSON.stringify(r?.[k])})`); });
+  const paths = new Set();
+  x.articles.forEach((a, i) => {
+    const name = `article #${i + 1}${a?.slug ? ` (${a.slug})` : ''}`;
+    for (const k of ['slug', 'title', 'description', 'date']) if (!a || !a[k]) fail(`${name} is missing "${k}"`);
+    if (typeof a.slug !== 'string' || !slugify(a.slug) || slugify(a.slug) !== a.slug) fail(`${name} has an invalid slug`);
+    if (!realDate(a.date)) fail(`${name} "date" must be a real YYYY-MM-DD date`);
+    if (a.updated != null && !realDate(a.updated)) fail(`${name} "updated" must be a real YYYY-MM-DD date`);
+    paths.add(`/insights/${a.slug}/`);
+    if (a.canonical != null) { let ok = false; try { ok = typeof a.canonical === 'string' && new URL(a.canonical).protocol === 'https:'; } catch {} if (!ok) fail(`${name} "canonical" must be an https URL`); }
+    const c = a.cover;
+    if (c != null) {
+      if (typeof c !== 'object' || Array.isArray(c)) fail(`${name} "cover" must be an object or null`);
+      if (typeof c.key !== 'string' || !COVER_KEY_RE.test(c.key)) fail(`${name} has an invalid cover key`);
+      if (!isDim(c.width) || !isDim(c.height)) fail(`${name} cover width and height must be positive whole numbers up to 10000`);
+      if (typeof c.alt !== 'string') fail(`${name} cover alt must be text`);
+    }
+  });
+  const froms = new Set();
+  x.redirects.forEach((r, i) => {
+    for (const k of ['from', 'to']) if (typeof r?.[k] !== 'string' || !r[k].startsWith('/insights/') || /\s/.test(r[k])) fail(`redirect #${i + 1} "${k}" must be a path starting with /insights/ (got ${JSON.stringify(r?.[k])})`);
+    if (froms.has(r.from)) fail(`redirect #${i + 1}: duplicate "from" ${r.from}`);
+    froms.add(r.from);
+    if (paths.has(r.from)) fail(`redirect #${i + 1}: "from" ${r.from} is an article address`);
+  });
 }
+const META_DIR = process.env.BUILD_META_DIR || '.build';
+fs.rmSync(path.join(META_DIR, 'export-generated-at'), { force: true });   // never leave a stale value behind
 const exported = await loadExport();
 validateExport(exported);
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.cpSync('public', OUT, { recursive: true });
 // For the deploy workflow, which posts it back as asOf. Kept outside dist.
-if (exported.generated_at != null) { fs.mkdirSync('.build', { recursive: true }); fs.writeFileSync('.build/export-generated-at', String(exported.generated_at)); }
+fs.mkdirSync(META_DIR, { recursive: true }); fs.writeFileSync(path.join(META_DIR, 'export-generated-at'), String(exported.generated_at));
 
 // ── assets, with a content hash in the file name so they can be cached for a year ──
 const css = fs.readFileSync('src/styles.css', 'utf8'), js = fs.readFileSync('src/app.js', 'utf8');

@@ -19,7 +19,7 @@ const ED = { email: 'ed@hobiahq.com', name: 'Ed', role: 'editor' };
 const env0 = (extra = {}) => ({ DB: createD1(), ...extra });
 const doc = (over = {}) => ({
   title: 'T', description: 'd', date: '2026-12-07', author: 'Ed', tags: [], takeaways: [], body: 'hi',
-  cover: { key: 'k.webp', alt: 'a cover', width: 10, height: 10 }, canonical: null, noindex: false, ...over
+  cover: { key: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.webp', alt: 'a cover', width: 10, height: 10 }, canonical: null, noindex: false, ...over
 });
 const HOUR = 3600_000;
 
