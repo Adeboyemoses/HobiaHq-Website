@@ -4,7 +4,6 @@
  */
 import { h, mount } from '../lib/dom.js';
 import { LIMITS, validateSlug } from '../../shared/article-rules.js';
-import { SUMMARY_RANGE } from '../../shared/seo-meter.js';
 import { addTopics, authorOptions, SlugFollow } from '../lib/doc.js';
 import { coverValue, isAcceptedType, TYPE_MESSAGE } from '../lib/imagemath.js';
 import { openCropDialog } from './crop.js';
@@ -17,11 +16,8 @@ export function createFields({ form, slug, published, liveSlug, cover: savedCove
 
   // ---- title and summary
   const title = h('input', { id: 'f-title', class: 'input--title', type: 'text', maxlength: String(LIMITS.title), value: form.title, autocomplete: 'off', required: true });
-  const summary = h('textarea', { id: 'f-summary', rows: '3', maxlength: String(LIMITS.description), 'aria-describedby': 'f-summary-count' });
+  const summary = h('textarea', { id: 'f-summary', rows: '3', maxlength: String(LIMITS.description));
   summary.value = form.description;
-  const summaryCount = h('p', { id: 'f-summary-count', class: 'hint' });
-  const countSummary = () => { summaryCount.textContent = `${summary.value.trim().length} characters. ${SUMMARY_RANGE.min} to ${SUMMARY_RANGE.max} works best in search results.`; };
-  countSummary();
 
   // ---- address (slug)
   const slugInput = h('input', { id: 'f-slug', type: 'text', maxlength: String(LIMITS.slug), value: slug, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'f-slug-url f-slug-err' });
@@ -40,7 +36,7 @@ export function createFields({ form, slug, published, liveSlug, cover: savedCove
     if (next != null && next !== slugInput.value) { slugInput.value = next; showUrl(); }
     changed();
   });
-  summary.addEventListener('input', () => { countSummary(); changed(); });
+  summary.addEventListener('input', changed);
   slugInput.addEventListener('input', () => { follow.onSlug(slugInput.value); showUrl(); changed(); });
 
   // ---- author and date
@@ -174,7 +170,7 @@ export function createFields({ form, slug, published, liveSlug, cover: savedCove
   const main = h('div', { class: 'fields fields--main' },
     problems,
     field('f-title', 'Title', title),
-    field('f-summary', 'Summary', summary, summaryCount),
+    field('f-summary', 'Summary', summary),
     h('fieldset', { class: 'field fieldset' }, h('legend', null, 'In short'),
       h('p', { class: 'hint' }, `Up to ${LIMITS.takeaways} single-line points shown at the top of the article.`),
       pointsList, h('div', { class: 'actions' }, addPoint)));

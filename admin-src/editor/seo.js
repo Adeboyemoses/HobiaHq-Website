@@ -4,7 +4,7 @@
  * update() is called by the editor's debounced refreshPanel with the current doc and address.
  */
 import { h, mount } from '../lib/dom.js';
-import { validateCanonical } from '../../shared/article-rules.js';
+import { validateCanonical, COVER_KEY_RE } from '../../shared/article-rules.js';
 import { meter, TITLE_RANGE, SUMMARY_RANGE } from '../../shared/seo-meter.js';
 
 const SUMMARY_CLAMP = 160;
@@ -23,7 +23,7 @@ export function searchResult({ title, description, slug }) {
 /** What the share card preview shows. image is null when there is no cover. */
 export function shareCard({ title, description, cover }) {
   return {
-    image: cover?.key ? `/media/${cover.key}` : null,
+    image: cover?.key && COVER_KEY_RE.test(cover.key) ? `/media/${cover.key}` : null,
     placeholder: 'The cover photo will appear here',
     title: String(title ?? '').trim() || 'Your article title',
     summary: String(description ?? '').trim(),
@@ -39,7 +39,7 @@ const STATE_TEXT = {
 
 function meterRow(id, label, range) {
   const bar = h('meter', { class: 'meter', min: '0', max: String(Math.round(range.max * 1.25)), low: String(range.min), high: String(range.max), optimum: String(Math.round((range.min + range.max) / 2)), 'aria-hidden': 'true' });
-  const text = h('p', { class: 'hint meter__text', id, role: 'status' });
+  const text = h('p', { class: 'hint meter__text', id });
   const row = h('div', { class: 'meterrow' }, h('p', { class: 'label' }, label), bar, text);
   row.update = (value) => {
     const m = meter(value, range);
@@ -57,7 +57,7 @@ export function createSeo({ slugField, canonical, noindex, onChange }) {
   const canonicalInput = h('input', { id: 'f-canonical', type: 'url', maxlength: '2000', value: canonical || '', autocomplete: 'off', spellcheck: 'false', placeholder: 'https://', 'aria-describedby': 'f-canonical-help f-canonical-err' });
   const canonicalErr = h('p', { id: 'f-canonical-err', class: 'hint status--err', 'aria-live': 'polite' });
   const showCanonical = () => {
-    canonicalErr.textContent = validateCanonical(canonicalInput.value) ? 'This address will not be saved until it starts with https://' : '';
+    canonicalErr.textContent = validateCanonical(canonicalInput.value) ? 'Not saved yet: the address must start with https://. Publishing is blocked until it is fixed or emptied.' : '';
   };
   showCanonical();
   canonicalInput.addEventListener('input', () => { showCanonical(); onChange(); });
@@ -70,6 +70,8 @@ export function createSeo({ slugField, canonical, noindex, onChange }) {
   const gUrl = h('p', { class: 'serp__url' });
   const gSummary = h('p', { class: 'serp__summary' });
   const cardImg = h('img', { class: 'card__img', alt: '', width: '1200', height: '630' });
+  let failedImage = null;
+  cardImg.addEventListener('error', () => { failedImage = cardImg.getAttribute('src'); cardImg.hidden = true; cardPlaceholder.hidden = false; });
   const cardPlaceholder = h('div', { class: 'card__img card__img--empty' });
   const cardTitle = h('p', { class: 'card__title' });
   const cardSummary = h('p', { class: 'card__summary' });
@@ -81,7 +83,8 @@ export function createSeo({ slugField, canonical, noindex, onChange }) {
     slugField,
     h('div', { class: 'field' }, h('label', { for: 'f-canonical' }, 'Original address (optional)'), canonicalInput,
       h('p', { id: 'f-canonical-help', class: 'hint' }, 'Only fill this in if the article was first published somewhere else. Leave it empty otherwise.'), canonicalErr),
-    h('div', { class: 'field field--check' }, noindexBox, h('label', { for: 'f-noindex' }, 'Hide this article from search engines')),
+    h('div', { class: 'field field--check' }, noindexBox, h('label', { for: 'f-noindex' }, 'Hide this article from search engines and from the Insights list')),
+    h('p', { class: 'hint' }, 'Anyone with the link can still open it.'),
     h('div', { class: 'field' }, h('p', { class: 'label' }, 'How it may look in a search result'),
       h('div', { class: 'serp', 'aria-label': 'Search result preview' }, gTitle, gUrl, gSummary)),
     h('div', { class: 'field' }, h('p', { class: 'label' }, 'How it looks when shared'),
@@ -95,9 +98,11 @@ export function createSeo({ slugField, canonical, noindex, onChange }) {
     gTitle.textContent = r.title; gUrl.textContent = r.url; gSummary.textContent = r.summary;
     const c = shareCard({ title, description, cover });
     if (c.image) { if (cardImg.getAttribute('src') !== c.image) cardImg.src = c.image; } else cardImg.removeAttribute('src');
-    cardImg.hidden = !c.image;
+    failedImage = c.image && failedImage === c.image ? failedImage : null;
+    const showImg = Boolean(c.image) && failedImage !== c.image;
+    cardImg.hidden = !showImg;
     mount(cardPlaceholder, c.placeholder);
-    cardPlaceholder.hidden = Boolean(c.image);
+    cardPlaceholder.hidden = showImg;
     cardTitle.textContent = c.title; cardSummary.textContent = c.summary; cardDomain.textContent = c.domain;
   }
 

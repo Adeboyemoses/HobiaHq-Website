@@ -55,8 +55,13 @@ test('canonical and noindex are editable and written back', () => {
   assert.equal(next.canonical, 'https://new.example/b');
   assert.equal(next.noindex, true);
   assert.equal(docFromForm(base, { ...form, canonical: '  ' }, 'b').canonical, null);
-  // an address that would be rejected is not sent, so it can never block saving the rest of the article
-  assert.equal(docFromForm(base, { ...form, canonical: 'http://nope' }, 'b').canonical, 'https://old.example/a');
+  // an invalid address is kept as typed (never swapped for an older value); the editor refuses to send it
+  const bad = docFromForm(base, { ...form, canonical: 'http://nope' }, 'b');
+  assert.equal(bad.canonical, 'http://nope');
+  assert.ok(validateCanonical(bad.canonical));
+  // a stale base can never bring back or erase a value: the form decides
+  assert.equal(docFromForm({ ...base, canonical: null }, { ...form, canonical: 'https://a.com' }, 'b').canonical, 'https://a.com');
+  assert.equal(docFromForm({ ...base, canonical: 'https://old' }, { ...form, canonical: '' }, 'b').canonical, null);
 });
 
 test('unsavedText includes canonical and noindex', () => {
@@ -65,6 +70,11 @@ test('unsavedText includes canonical and noindex', () => {
   assert.match(t, /Hidden from search engines: yes/);
   assert.match(unsavedText(doc(), 's'), /Canonical address: none/);
   assert.match(unsavedText(doc(), 's'), /Hidden from search engines: no/);
+});
+
+test('the raw typed canonical appears in the recovery text', () => {
+  const d = docFromForm(doc(), { ...formFromDoc(doc()), canonical: 'htp:/typo' }, 'b');
+  assert.match(unsavedText(d, 's'), /Canonical address: htp:\/typo/);
 });
 
 test('search result preview: title, address line, summary clamped with an ellipsis', () => {
@@ -78,9 +88,10 @@ test('search result preview: title, address line, summary clamped with an ellips
 });
 
 test('share card preview: cover from /media or a placeholder', () => {
-  const c = shareCard({ title: 'T', description: 'D', cover: { key: 'abc.webp', alt: 'x' } });
-  assert.equal(c.image, '/media/abc.webp');
+  const c = shareCard({ title: 'T', description: 'D', cover: { key: `${'a'.repeat(64)}.webp`, alt: 'x' } });
+  assert.equal(c.image, `/media/${'a'.repeat(64)}.webp`);
   assert.equal(c.domain, 'hobiahq.com');
   assert.equal(shareCard({ title: 'T', description: 'D', cover: null }).image, null);
+  assert.equal(shareCard({ title: 'T', description: 'D', cover: { key: '../x' } }).image, null);
   assert.equal(shareCard({ title: 'T', description: 'D', cover: null }).placeholder, 'The cover photo will appear here');
 });

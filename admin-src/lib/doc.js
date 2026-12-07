@@ -1,5 +1,5 @@
 /* Mapping between an ArticleDoc and the editor form, plus the small rules the fields follow. */
-import { LIMITS, validateCanonical } from '../../shared/article-rules.js';
+import { LIMITS } from '../../shared/article-rules.js';
 
 /** Same rule as slugify in shared/render.mjs (copied so the admin bundle does not pull in marked). */
 export const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -53,15 +53,12 @@ export function formFromDoc(doc) {
 }
 
 /**
- * The canonical address to save: the form's value when it is empty (none) or valid. An address the server would
- * reject is not sent (the last good one is kept), so it can never stop the rest of the article from saving.
+ * The canonical address as typed (trimmed, empty means none). It is not checked here: the editor refuses to send
+ * a doc whose canonical is invalid (see validateCanonical), so a typo is kept on screen but never overwrites a saved value.
  */
 function canonicalFrom(base, form) {
-  const kept = base?.canonical ?? null;
-  if (typeof form.canonical !== 'string') return kept;
-  const v = form.canonical.trim();
-  if (!v) return null;
-  return validateCanonical(v) ? kept : v;
+  if (typeof form.canonical !== 'string') return base?.canonical ?? null;
+  return form.canonical.trim() || null;
 }
 
 /** A full ArticleDoc from the loaded doc (keeps cover, canonical, noindex) plus the form and the body. */

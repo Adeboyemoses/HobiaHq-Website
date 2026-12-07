@@ -17,7 +17,7 @@ import { articleApi } from '../lib/ids.js';
 import { formFromDoc, docFromForm } from '../lib/doc.js';
 import { initialSave, reduceSave, saveStatus } from '../lib/savestate.js';
 import { reconcileLostSave, unsavedText } from '../lib/recover.js';
-import { checklist } from '../../shared/article-rules.js';
+import { checklist, validateCanonical } from '../../shared/article-rules.js';
 import { createBodyEditor, getMarkdown } from '../editor/tiptap.js';
 import { createToolbar } from '../editor/toolbar.js';
 import { createFields } from '../editor/fields.js';
@@ -134,6 +134,8 @@ export async function renderEditor(main, ctx, id) {
     const { doc, slug } = current();
     seo.update({ title: doc.title, description: doc.description, slug, cover: doc.cover });
     const { blocking, warnings } = checklist(doc);
+    if (validateCanonical(doc.canonical)) blocking.push('The original address is not a valid https address.');
+    if (article.live && doc.noindex && !article.live.noindex) warnings.push('This article is live. Hiding it removes it from the Insights list and search on the next publish.');
     mount(checks,
       blocking.map((t) => h('li', { class: 'check check--block' }, h('span', { class: 'check__tag' }, 'Blocks publishing'), t)),
       warnings.map((t) => h('li', { class: 'check check--warn' }, h('span', { class: 'check__tag' }, 'Suggestion'), t)),
@@ -216,7 +218,11 @@ export async function renderEditor(main, ctx, id) {
     return p;
   }
 
+  const canonicalBad = () => Boolean(validateCanonical(current().doc.canonical));
+  const CANON_MSG = 'Not saved: the original address must start with https:// (or be empty). Your changes are still here.';
+
   function autosave() {
+    if (canonicalBad()) return;
     if (!save.dirty || save.conflict || !save.retry || !ctx.alive()) return;
     enqueue(() => (save.dirty && !save.conflict && save.retry ? doSave(false) : true));
   }
@@ -225,6 +231,7 @@ export async function renderEditor(main, ctx, id) {
     if (save.conflict || !ctx.alive()) return false;
     clearTimeout(timer);
     const { doc, slug } = current();
+    if (validateCanonical(doc.canonical)) { status.show(CANON_MSG, 'err'); return false; }
     const snap = JSON.stringify({ doc, slug });
     const sentToken = save.token;
     dispatch({ type: 'start' });
@@ -329,6 +336,7 @@ export async function renderEditor(main, ctx, id) {
   async function openPreview() {
     previewBtn.disabled = true;
     const { doc, slug } = current();
+    if (validateCanonical(doc.canonical)) { previewBtn.disabled = false; status.show(CANON_MSG, 'err'); return; }
     let html;
     try {
       ({ html } = await call('/api/admin/preview', { method: 'POST', body: { doc, slug } }));
