@@ -22,7 +22,7 @@
 - Build retries the export 3 times, then fails (never deploys without articles).
 - Secrets and settings: bindings `DB` (D1), `MEDIA` (R2); `ADMIN_EMAILS` (comma list), `BUILD_TOKEN`, `GITHUB_DEPLOY_TOKEN` (fine-grained, this repo only, Actions: write), `GITHUB_REPO`; existing `ZEPTO_TOKEN`, `MAIL_FROM`, `TURNSTILE_SECRET`; new `TURNSTILE_SITE_KEY` (runtime, for the admin).
 - No em dashes in copy. Match existing code style (plain ES modules, no TypeScript).
-- Shared code lives in `shared/` (not `functions/`, to avoid becoming routes). Node >=22.5.
+- Shared code lives in `shared/` (not `functions/`, to avoid becoming routes). Node >=22.13.
 
 ## Review Focus
 
@@ -49,7 +49,7 @@
 
 **Files:**
 - Create: `migrations/0001_init.sql`, `wrangler.toml`, `tests/helpers/d1.mjs`, `tests/schema.test.mjs`
-- Modify: `package.json` (scripts `test`: `node --test tests/`; engines `>=22.5`)
+- Modify: `package.json` (scripts `test`: `node --test tests/`; engines `>=22.13`)
 
 **Interfaces:**
 - Produces: `createD1(): D1Like` in `tests/helpers/d1.mjs`, an in-memory `node:sqlite` wrapper with `prepare(sql).bind(...).first()/all()/run()` and `batch(stmts)`, with every file in `migrations/` applied in order. Tables: `editors(email PK, name, role, created_at)`, `login_codes(email PK, code_hash, expires_at, attempts)`, `sessions(token_hash PK, email, expires_at)`, `rate_limits(key PK, count, reset_at)`, `articles(id PK, slug UNIQUE, status, working JSON, live JSON NULL, publish_at NULL, published_at NULL, created_at, updated_at, updated_by)`, `article_versions(id INTEGER PK, article_id, doc JSON, kind, created_at, created_by)`, `redirects(from_path PK, to_path)`, `media(key PK, type, size, created_at, created_by)`.
