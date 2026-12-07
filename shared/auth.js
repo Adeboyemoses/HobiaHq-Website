@@ -107,9 +107,17 @@ export async function requestLoginCode(env, email, ip) {
   if (!editor || !allowed) return;
 
   const now = Date.now();
-  // Accepted tradeoff: verify is not behind Turnstile, so anyone can burn a
-  // live code with 5 wrong guesses. That locks sign-in for this address for
-  // at most the code's 10-minute life, after which a fresh code is issued.
+  // Accepted tradeoffs, and the real lockout bound:
+  // - The per-address 'issue:' counter above counts EVERY request for the
+  //   address, including ones that send nothing (over the limit, or a live
+  //   code with no attempts left). So anyone who passes Turnstile and the
+  //   per-IP 'login:' limit can spend the 5 requests and block new codes for
+  //   the rest of that fixed one-hour window, and repeat it every window: the
+  //   address stays locked out for as long as they keep doing it (up to about
+  //   an hour per cycle). Recovery: README, "If an editor is locked out of sign-in".
+  // - verify is not behind Turnstile, so anyone can burn a live code with 5
+  //   wrong guesses; no new code is issued until it expires (10 minutes), and
+  //   requests made meanwhile still use up the hourly issue counter.
   const issued = await env.DB.prepare(
     `INSERT INTO login_codes (email, code_hash, expires_at, attempts) VALUES (?1, ?2, ?3, 0)
      ON CONFLICT(email) DO UPDATE SET

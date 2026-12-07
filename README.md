@@ -52,6 +52,18 @@ Markdown files are no longer the source of articles.
 
 Only people on the editors list can sign in. If every editor is deleted, the next sign-in request adds the addresses in `ADMIN_EMAILS` back as admins.
 
+### If an editor is locked out of sign-in
+
+Each address can ask for a sign-in code 5 times an hour, and every request counts, even one that sends nothing. Someone else who keeps asking for codes for an editor's address can therefore stop that editor getting a code for up to an hour at a time, again and again. Five wrong codes also lock the current code until it expires (10 minutes). Each network address (IP) is also limited to 5 code requests and 30 code checks an hour.
+
+To unlock everyone at once, run this against the live database. It clears the sign-in counters and any pending codes. It does not sign anyone out.
+
+```bash
+npx wrangler d1 execute hobiahq-admin --remote --command "DELETE FROM rate_limits WHERE key LIKE 'issue:%' OR key LIKE 'login:%' OR key LIKE 'verify-ip:%'; DELETE FROM login_codes;"
+```
+
+If it keeps happening, look in the Cloudflare logs for where the requests come from and block that address in the Cloudflare WAF.
+
 ## Cloudflare setup (about 20 minutes)
 
 Do these in order. Steps 1 to 4 are safe to do before anything changes on the live site.
