@@ -1,0 +1,117 @@
+/*
+ * Hobia Insights admin. Boots by asking /api/admin/me: signed in shows the
+ * hash-routed app (#/, #/editors, #/edit/<id>), a 401 shows sign-in.
+ */
+import { api, setUnauthorizedHandler } from './api.js';
+import { parseRoute } from './lib/route.js';
+import { errorMessage } from './lib/errors.js';
+import { h, mount } from './lib/dom.js';
+import { renderLogin } from './views/login.js';
+import { renderList } from './views/list.js';
+import { renderEditors } from './views/editors.js';
+
+const root = document.getElementById('app');
+let me = null;
+let config = null;
+let renderId = 0;
+
+setUnauthorizedHandler(() => {
+  if (!me) return;
+  me = null;
+  showLogin('Your session has ended. Sign in again.');
+});
+
+async function showLogin(notice = '') {
+  renderId++;
+  document.title = 'Sign in · Hobia admin';
+  if (!config) {
+    try {
+      config = await api('/api/admin/config');
+    } catch (err) {
+      mount(root, fatal(`Sign-in could not load. ${errorMessage(err)}`));
+      return;
+    }
+  }
+  renderLogin(root, { siteKey: config.turnstileSiteKey || '', notice, onSignedIn: async () => {
+    const res = await api('/api/admin/me');
+    me = res.editor;
+    if (parseRoute(location.hash).name === 'notfound') location.hash = '#/';
+    render();
+  } });
+}
+
+function fatal(text) {
+  return h('main', { class: 'signin', id: 'main' }, h('div', { class: 'signin__card' },
+    h('h1', null, 'Something went wrong'), h('p', { class: 'status status--err', role: 'alert' }, text),
+    h('p', null, h('a', { href: '/admin/' }, 'Reload'))));
+}
+
+async function signOut(button) {
+  button.disabled = true;
+  try { await api('/api/admin/logout', { method: 'POST', quiet401: true }); } catch { /* the cookie is cleared server-side either way */ }
+  me = null;
+  location.hash = '#/';
+  showLogin('You are signed out.');
+}
+
+function shell(route) {
+  const link = (href, text, active) => h('a', { href, class: 'nav__link', 'aria-current': active ? 'page' : null }, text);
+  const out = h('button', { class: 'btn btn--ghost-dark btn--sm', type: 'button', onclick: () => signOut(out) }, 'Sign out');
+  const main = h('main', { class: 'wrap page', id: 'main' });
+  mount(root,
+    h('a', { class: 'skip', href: '#main', onclick: (e) => { e.preventDefault(); main.querySelector('h1')?.focus(); } }, 'Skip to content'),
+    h('header', { class: 'bar' },
+      h('div', { class: 'wrap bar__inner' },
+        h('a', { class: 'brand', href: '#/' }, 'Hobia ', h('span', null, 'Insights')),
+        h('nav', { class: 'nav', 'aria-label': 'Admin' },
+          link('#/', 'Articles', route.name === 'list' || route.name === 'edit'),
+          me.role === 'admin' ? link('#/editors', 'Editors', route.name === 'editors') : null),
+        h('div', { class: 'who' },
+          h('span', { class: 'who__name' }, h('span', { class: 'sr-only' }, 'Signed in as '), me.name || me.email),
+          out))),
+    main);
+  return main;
+}
+
+function placeholder(main, id) {
+  mount(main,
+    h('div', { class: 'pagehead' }, h('h1', { tabindex: '-1' }, 'Edit article')),
+    h('div', { class: 'panel empty' },
+      h('h2', null, 'Editor arrives in the next task'),
+      h('p', null, 'This draft was saved. Its id is ', h('code', null, id), '.'),
+      h('p', null, h('a', { href: '#/' }, 'Back to articles'))));
+}
+
+function notFound(main) {
+  mount(main,
+    h('div', { class: 'pagehead' }, h('h1', { tabindex: '-1' }, 'Page not found')),
+    h('p', null, h('a', { href: '#/' }, 'Back to articles')));
+}
+
+const TITLES = { list: 'Articles', editors: 'Editors', edit: 'Edit article', notfound: 'Not found' };
+
+function render() {
+  if (!me) return;
+  const id = ++renderId;
+  const route = parseRoute(location.hash);
+  document.title = `${TITLES[route.name]} · Hobia admin`;
+  const main = shell(route);
+  const ctx = { me, alive: () => id === renderId, navigate: (href) => { location.hash = href; } };
+  const views = { list: renderList, editors: renderEditors, edit: (m) => placeholder(m, route.id), notfound: notFound };
+  Promise.resolve(views[route.name](main, ctx)).finally(() => {
+    if (id === renderId && document.activeElement === document.body) main.querySelector('h1')?.focus();
+  });
+}
+
+window.addEventListener('hashchange', () => { if (me) render(); });
+
+(async function boot() {
+  try {
+    const res = await api('/api/admin/me', { quiet401: true });
+    me = res.editor;
+    render();
+  } catch (err) {
+    if (err.status === 401) showLogin();
+    else mount(root, fatal(errorMessage(err)));
+  }
+})();

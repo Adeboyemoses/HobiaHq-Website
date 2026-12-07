@@ -6,9 +6,9 @@
   "type": "module",
   "scripts": {
     "test": "node --disable-warning=ExperimentalWarning --test tests/",
-    "build": "node build.mjs",
-    "dev": "node build.mjs --local tests/fixtures/export.json && wrangler pages dev dist",
-    "deploy": "node build.mjs && wrangler pages deploy dist"
+    "build": "node scripts/build-admin.mjs && node build.mjs",
+    "dev": "node scripts/build-admin.mjs && node build.mjs --local tests/fixtures/export.json && wrangler pages dev dist",
+    "deploy": "npm run build && wrangler pages deploy dist"
   },
   "engines": {
     "node": ">=22.13"
@@ -20,6 +20,12 @@
     "opentype.js": "^2.0.0"
   },
   "devDependencies": {
+    "@tiptap/core": "^3.35.2",
+    "@tiptap/extension-image": "^3.35.2",
+    "@tiptap/extension-link": "^3.35.2",
+    "@tiptap/starter-kit": "^3.35.2",
+    "esbuild": "^0.28.2",
+    "tiptap-markdown": "^0.9.0",
     "wrangler": "^4.127.1"
   }
 }

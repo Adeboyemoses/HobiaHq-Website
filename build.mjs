@@ -74,6 +74,10 @@ validateExport(exported);
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.cpSync('public', OUT, { recursive: true });
+// The admin app (scripts/build-admin.mjs) replaces whatever public/admin holds. Skipped when it has not been built.
+const ADMIN_DIST = process.env.ADMIN_DIST_DIR || 'admin-dist';
+if (fs.existsSync(path.join(ADMIN_DIST, 'index.html'))) fs.cpSync(ADMIN_DIST, path.join(OUT, 'admin'), { recursive: true });
+else console.warn(`build: ${ADMIN_DIST}/ not found, the admin app is not included (run node scripts/build-admin.mjs)`);
 // For the deploy workflow, which posts it back as asOf. Kept outside dist.
 fs.mkdirSync(META_DIR, { recursive: true }); fs.writeFileSync(path.join(META_DIR, 'export-generated-at'), String(exported.generated_at));
 

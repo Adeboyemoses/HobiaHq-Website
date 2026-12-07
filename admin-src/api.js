@@ -1,0 +1,41 @@
+/*
+ * api(path, { method, body }) for the admin API. Adds the CSRF header to
+ * every request, parses JSON, and throws an ApiError (status, code, messages)
+ * on any non-2xx answer. A 401 also calls the unauthorized handler, which
+ * main.js points at the sign-in view.
+ */
+export class ApiError extends Error {
+  constructor(status, code, messages) {
+    super(code || `HTTP ${status}`);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code || null;
+    this.messages = messages || null;
+  }
+}
+
+let onUnauthorized = () => {};
+export const setUnauthorizedHandler = (fn) => { onUnauthorized = fn; };
+
+export async function api(path, { method = 'GET', body, quiet401 = false } = {}) {
+  const headers = { 'X-Hobia-Admin': '1', Accept: 'application/json' };
+  const init = { method, headers, credentials: 'same-origin' };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(path, init);
+  } catch {
+    throw new ApiError(0, 'network');
+  }
+  let data = null;
+  try { data = await res.json(); } catch { /* empty or non-JSON body */ }
+  if (!res.ok) {
+    const err = new ApiError(res.status, data?.error, data?.messages);
+    if (res.status === 401 && !quiet401) onUnauthorized(err);
+    throw err;
+  }
+  return data;
+}

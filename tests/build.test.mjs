@@ -124,3 +124,23 @@ test('non-numeric retry delay falls back and still fails after 3 attempts', () =
   const r = run(['--out', tmp()], { EXPORT_URL: 'http://127.0.0.1:9/export', BUILD_RETRY_DELAY_MS: 'abc' });
   assert.notEqual(r.status, 0);
 });
+
+test('admin-dist is copied over public/admin, after public/ and next to site.css', () => {
+  const admin = tmp();
+  fs.writeFileSync(path.join(admin, 'index.html'), '<!doctype html><title>new admin</title>');
+  fs.writeFileSync(path.join(admin, 'app.abc123.js'), 'console.log(1)');
+  const o = tmp();
+  const r = run(['--local', FIXTURE, '--out', o], { ADMIN_DIST_DIR: admin });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(read(o, 'admin/index.html'), '<!doctype html><title>new admin</title>');
+  assert.equal(read(o, 'admin/app.abc123.js'), 'console.log(1)');
+  assert.equal(read(o, 'admin/site.css'), fs.readFileSync(path.join(ROOT, 'src/styles.css'), 'utf8'));
+});
+
+test('a missing admin-dist does not fail the build', () => {
+  const o = tmp();
+  const r = run(['--local', FIXTURE, '--out', o], { ADMIN_DIST_DIR: path.join(tmp(), 'absent') });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /admin app is not included/);
+  assert.ok(fs.existsSync(path.join(o, 'admin/site.css')));
+});
