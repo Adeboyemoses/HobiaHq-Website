@@ -19,6 +19,8 @@ let renderId = 0;
 // The current view's cleanup and its "may I leave?" check (the editor uses both).
 let leaveHooks = [];
 let leaveGuard = null;
+let holdsWork = null;
+let reauthing = null;
 let shownHash = location.hash;
 let revertingHash = false;
 
@@ -26,14 +28,47 @@ function teardown() {
   const hooks = leaveHooks;
   leaveHooks = [];
   leaveGuard = null;
+  holdsWork = null;
   for (const fn of hooks) { try { fn(); } catch (e) { console.error(e); } }
 }
 
 setUnauthorizedHandler(() => {
   if (!me) return;
+  // A view holding unsaved work (the editor) stays mounted; sign-in opens over it instead.
+  if (holdsWork && holdsWork()) { reauth(); return; }
   me = null;
   showLogin('Your session has ended. Sign in again.');
 });
+
+/*
+ * Sign in again without leaving the page: a modal dialog over the current view. Resolves once signed in;
+ * callers retry their request. Escape does not close it (there is nothing to go back to without a session).
+ */
+function reauth() {
+  if (reauthing) return reauthing;
+  reauthing = new Promise((resolve) => {
+    const body = h('div', { class: 'reauth__body' });
+    const dlg = h('dialog', { class: 'reauth', 'aria-labelledby': 'reauth-h' }, body);
+    dlg.addEventListener('cancel', (e) => e.preventDefault());
+    document.body.append(dlg);
+    dlg.showModal();
+    const start = (siteKey) => renderLogin(body, {
+      siteKey, embedded: true,
+      notice: 'Your session has ended. Sign in again and your changes will be saved. Nothing you typed is lost.',
+      onSignedIn: async () => {
+        const res = await api('/api/admin/me');
+        me = res.editor;
+        dlg.close();
+        dlg.remove();
+        reauthing = null;
+        resolve();
+      }
+    });
+    if (config) start(config.turnstileSiteKey || '');
+    else api('/api/admin/config').then((c) => { config = c; start(c.turnstileSiteKey || ''); }, () => start(''));
+  });
+  return reauthing;
+}
 
 async function showLogin(notice = '') {
   renderId++;
@@ -109,7 +144,9 @@ function render() {
   const ctx = {
     me, alive: () => id === renderId, navigate: (href) => { location.hash = href; }, reload: () => render(),
     onLeave: (fn) => { if (id === renderId) leaveHooks.push(fn); },
-    setLeaveGuard: (fn) => { if (id === renderId) leaveGuard = fn; }
+    setLeaveGuard: (fn) => { if (id === renderId) leaveGuard = fn; },
+    setHoldsWork: (fn) => { if (id === renderId) holdsWork = fn; },
+    reauth: () => reauth()
   };
   const views = { list: renderList, editors: renderEditors, edit: (m, c) => renderEditor(m, c, route.id), notfound: notFound };
   Promise.resolve(views[route.name](main, ctx)).finally(() => {

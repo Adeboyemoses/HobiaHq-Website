@@ -116,5 +116,10 @@ export function createToolbar({ getEditor, surfaceId }) {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openLink(); }
   }
 
-  return { element: h('div', { class: 'toolbar-wrap' }, bar, linkForm), update, onEditorKey };
+  function setDisabled(flag) {
+    buttons.forEach((b) => { b.disabled = flag; });
+    if (flag) linkForm.hidden = true;
+  }
+
+  return { element: h('div', { class: 'toolbar-wrap' }, bar, linkForm), update, onEditorKey, setDisabled };
 }

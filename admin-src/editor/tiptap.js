@@ -7,12 +7,36 @@
  * not know (script, underline, code, tables...). Links must pass isAllowedHref; images must be /media keys.
  * injectCSS is off because the admin CSP forbids inline styles; the base rules live in styles.css.
  */
-import { Editor } from '@tiptap/core';
+import { Editor, Node } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
 import Image from '@tiptap/extension-image';
 import { Markdown } from 'tiptap-markdown';
 import { isAllowedHref, isMediaSrc } from '../lib/links.js';
+import { escapeHtmlInMarkdown } from '../lib/markdown.js';
+
+/*
+ * The text node, with its own Markdown serializer. tiptap-markdown's default turns every < and > into
+ * &lt; and &gt;, which then show up verbatim in the .md copies ("revenue &gt; costs"). This keeps typed
+ * characters as they are and only backslash-escapes a < or & that could read as HTML ("\<script>"),
+ * which every Markdown renderer shows as the literal text.
+ */
+const MarkdownText = Node.create({
+  name: 'text',
+  group: 'inline',
+  addStorage() {
+    return {
+      markdown: {
+        serialize(state, node) {
+          const inline = state.inlineContext;
+          const startOfLine = inline ? inline.start && !inline.text : false;
+          state.text(escapeHtmlInMarkdown(state.esc(node.text, startOfLine)), false);
+        },
+        parse: {}
+      }
+    };
+  }
+});
 
 const SafeImage = Image.extend({
   parseHTML() {
@@ -58,8 +82,9 @@ export function createBodyEditor({ element, markdown, label, onUpdate, onSelecti
     extensions: [
       StarterKit.configure({
         heading: { levels: [2, 3] },
-        code: false, codeBlock: false, strike: false, underline: false, hardBreak: false, link: false
+        code: false, codeBlock: false, strike: false, underline: false, hardBreak: false, link: false, text: false
       }),
+      MarkdownText,
       Link.configure({
         openOnClick: false,
         autolink: false,

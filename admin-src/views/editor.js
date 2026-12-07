@@ -5,6 +5,10 @@
  * each one carries the updated_at token from the last answer. Autosave runs 2 s after typing stops
  * (makeVersion:false); Save makes a version. A 409 stops all saving and offers a reload; nothing is overwritten.
  * Opening an article sends no PUT: "dirty" is measured against the editor's own serialisation at load.
+ *
+ * Nothing typed is thrown away: a 401 opens sign-in over the editor and retries the same request; a lost
+ * response (network error) is checked against the server before deciding saved, unsaved or conflict; a
+ * conflict locks the editor and shows the unsaved version to copy before any reload.
  */
 import { api } from '../api.js';
 import { errorMessage } from '../lib/errors.js';
@@ -12,6 +16,7 @@ import { h, mount, statusLine } from '../lib/dom.js';
 import { articleApi } from '../lib/ids.js';
 import { formFromDoc, docFromForm } from '../lib/doc.js';
 import { initialSave, reduceSave, saveStatus } from '../lib/savestate.js';
+import { reconcileLostSave, unsavedText } from '../lib/recover.js';
 import { checklist } from '../../shared/article-rules.js';
 import { createBodyEditor, getMarkdown } from '../editor/tiptap.js';
 import { createToolbar } from '../editor/toolbar.js';
@@ -58,10 +63,24 @@ export async function renderEditor(main, ctx, id) {
   let queue = Promise.resolve();
   let savedSnap = '';
   let dialog = null;
+  let panelTimer = null;
+
+  /* api() for this view: a 401 keeps the editor mounted, asks for sign-in over it, then retries once. */
+  async function call(path, opts = {}) {
+    try {
+      return await api(path, { ...opts, quiet401: true });
+    } catch (err) {
+      if (err.status !== 401 || !ctx.alive()) throw err;
+      status.show('Your session has ended. Sign in again to keep saving. Your changes are still here.', 'err');
+      await ctx.reauth();
+      return api(path, { ...opts, quiet401: true });
+    }
+  }
 
   // ---- building blocks
   const status = statusLine();
-  const reloadBtn = h('button', { class: 'btn btn--green btn--sm', type: 'button', hidden: true, onclick: () => ctx.reload() }, 'Reload');
+  const reloadBtn = h('button', { class: 'btn btn--green btn--sm', type: 'button', hidden: true, onclick: () => reload() }, 'Reload');
+  const conflictBox = h('section', { class: 'panel conflict', hidden: true, 'aria-labelledby': 'conflict-h' });
   const saveBtn = h('button', { class: 'btn btn--green', type: 'button', onclick: () => saveNow() }, 'Save');
   const previewBtn = h('button', { class: 'btn btn--ghost', type: 'button', onclick: () => openPreview() }, 'Preview');
 
@@ -127,13 +146,57 @@ export async function renderEditor(main, ctx, id) {
     if (save.conflict) { clearTimeout(timer); refreshPanel(); }
   }
 
+  // ---- conflict: lock the editor, keep the local version visible and copyable
+  const hasLocalChanges = () => JSON.stringify(current()) !== savedSnap;
+
+  function reload() {
+    if (hasLocalChanges() && !window.confirm('Reload and lose your unsaved changes? Copy them first if you need them.')) return;
+    ctx.reload();
+  }
+
+  function enterConflict() {
+    dispatch({ type: 'conflict' });
+    editor.setEditable(false);
+    fields.setDisabled(true);
+    toolbar.setDisabled(true);
+    if (!hasLocalChanges()) return;
+    const { doc, slug } = current();
+    const text = unsavedText(doc, slug);
+    const area = h('textarea', { class: 'conflict__text', readonly: true, rows: '12', 'aria-labelledby': 'conflict-h', spellcheck: 'false' });
+    area.value = text;
+    const note = statusLine();
+    const copy = h('button', { class: 'btn btn--green btn--sm', type: 'button', onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        note.show('Copied. Paste it somewhere safe, then reload.', 'ok');
+      } catch {
+        area.focus();
+        area.select();
+        note.show('Press Ctrl+C (Cmd+C on a Mac) to copy the selected text.');
+      }
+    } }, 'Copy my changes');
+    mount(conflictBox,
+      h('h2', { id: 'conflict-h' }, 'Your unsaved changes'),
+      h('p', null, 'Someone else saved this article while you were editing, so your version below was not saved. Copy it before you reload.'),
+      area,
+      h('div', { class: 'actions' }, copy, h('button', { class: 'btn btn--ghost btn--sm', type: 'button', onclick: () => reload() }, 'Reload their version')),
+      note);
+    conflictBox.hidden = false;
+    copy.focus();
+  }
+
   // ---- change tracking and autosave
+  function schedulePanel() {
+    clearTimeout(panelTimer);
+    panelTimer = setTimeout(() => { if (ctx.alive()) refreshPanel(); }, 150);
+  }
+
   function onChange() {
     if (save.conflict) return;
     const snap = JSON.stringify(current());
     if (snap === savedSnap && !save.saving) { if (save.dirty) dispatch({ type: 'clean' }); }
     else dispatch({ type: 'edit' });
-    refreshPanel();
+    schedulePanel();
     clearTimeout(timer);
     if (save.dirty) timer = setTimeout(autosave, AUTOSAVE_MS);
   }
@@ -154,20 +217,32 @@ export async function renderEditor(main, ctx, id) {
     clearTimeout(timer);
     const { doc, slug } = current();
     const snap = JSON.stringify({ doc, slug });
+    const sentToken = save.token;
     dispatch({ type: 'start' });
-    try {
-      const res = await api(articleApi(id), { method: 'PUT', body: { doc, slug, expectedUpdatedAt: save.token, makeVersion } });
-      article = res.article;
+    const saved = (serverArticle) => {
+      article = serverArticle;
       savedSnap = snap;
-      dispatch({ type: 'ok', token: res.article.updated_at, at: Date.now() });
+      dispatch({ type: 'ok', token: serverArticle.updated_at, at: Date.now() });
       fields.showProblems([]);
       fields.showSlugError(null);
       if (save.dirty && JSON.stringify(current()) === savedSnap) dispatch({ type: 'clean' });
       if (save.dirty) timer = setTimeout(autosave, AUTOSAVE_MS);
       refreshPanel();
       return true;
+    };
+    try {
+      const res = await call(articleApi(id), { method: 'PUT', body: { doc, slug, expectedUpdatedAt: sentToken, makeVersion } });
+      return saved(res.article);
     } catch (err) {
-      if (err.status === 409 && err.code === 'conflict') { dispatch({ type: 'conflict' }); return false; }
+      if (err.status === 409 && err.code === 'conflict') { enterConflict(); return false; }
+      if (err.status === 0) {
+        // The answer was lost, but the write may have landed. Ask the server before calling it a failure.
+        let server = null;
+        try { ({ article: server } = await call(articleApi(id))); } catch { /* still offline */ }
+        const r = reconcileLostSave({ sent: { doc, slug }, sentToken, server });
+        if (r.kind === 'saved') return saved(server);
+        if (r.kind === 'conflict') { enterConflict(); return false; }
+      }
       dispatch({ type: 'fail', message: errorMessage(err) });
       if (err.code === 'invalid_doc') fields.showProblems(err.messages);
       if (err.code === 'invalid_slug') fields.showSlugError(errorMessage(err));
@@ -197,14 +272,14 @@ export async function renderEditor(main, ctx, id) {
       }
       pubStatus.show('Publishing...');
       try {
-        const res = await api(articleApi(id, 'publish'), { method: 'POST', body: { expectedUpdatedAt: save.token } });
+        const res = await call(articleApi(id, 'publish'), { method: 'POST', body: { expectedUpdatedAt: save.token } });
         article = res.article;
         dispatch({ type: 'token', token: res.article.updated_at });
         const note = deployNote(res.deploy);
         if (note) pubStatus.show(`Published in the admin. Warning: ${note}`, 'warn');
         else pubStatus.show('Publishing... live in about two minutes.', 'ok');
       } catch (err) {
-        if (err.status === 409 && err.code === 'conflict') { dispatch({ type: 'conflict' }); pubStatus.show('Not published.', 'err'); return; }
+        if (err.status === 409 && err.code === 'conflict') { pubStatus.show('Not published.', 'err'); enterConflict(); return; }
         if (err.code === 'blocked' && Array.isArray(err.data?.blocking)) {
           pubStatus.show(`Not published. ${err.data.blocking.join(' ')}`, 'err');
           return;
@@ -220,7 +295,7 @@ export async function renderEditor(main, ctx, id) {
       pubStatus.show('Unpublishing...');
       enqueue(async () => {
         try {
-          const res = await api(articleApi(id, 'unpublish'), { method: 'POST' });
+          const res = await call(articleApi(id, 'unpublish'), { method: 'POST' });
           article = res.article;
           dispatch({ type: 'token', token: res.article.updated_at });
           const note = deployNote(res.deploy);
@@ -247,7 +322,7 @@ export async function renderEditor(main, ctx, id) {
     const { doc, slug } = current();
     let html;
     try {
-      ({ html } = await api('/api/admin/preview', { method: 'POST', body: { doc, slug } }));
+      ({ html } = await call('/api/admin/preview', { method: 'POST', body: { doc, slug } }));
     } catch (err) {
       previewBtn.disabled = false;
       if (err.code === 'invalid_doc') fields.showProblems(err.messages);
@@ -274,8 +349,10 @@ export async function renderEditor(main, ctx, id) {
   const onBeforeUnload = (e) => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } };
   window.addEventListener('beforeunload', onBeforeUnload);
   ctx.setLeaveGuard(() => !unsaved() || window.confirm('This article has unsaved changes. Leave without saving?'));
+  ctx.setHoldsWork(unsaved);
   ctx.onLeave(() => {
     clearTimeout(timer);
+    clearTimeout(panelTimer);
     window.removeEventListener('beforeunload', onBeforeUnload);
     dialog?.remove();
     editor.destroy();
@@ -290,6 +367,7 @@ export async function renderEditor(main, ctx, id) {
     h('div', { class: 'pagehead editor-head' },
       h('div', null, h('p', { class: 'crumb' }, h('a', { href: '#/' }, 'Articles')), h('h1', { tabindex: '-1' }, 'Edit article')),
       h('div', { class: 'editor-head__actions' }, h('div', { class: 'savestate' }, status, reloadBtn), previewBtn, saveBtn)),
+    conflictBox,
     h('div', { class: 'editor-grid', onkeydown: (e) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveNow(); }
     } },
@@ -314,5 +392,5 @@ export async function renderEditor(main, ctx, id) {
   refreshPanel();
 
   // Author choices: everyone on the editors list plus Hobia. A failure keeps the current value only.
-  api('/api/admin/editors').then(({ editors }) => { if (ctx.alive()) fields.setAuthors(editors); }).catch(() => {});
+  call('/api/admin/editors').then(({ editors }) => { if (ctx.alive()) fields.setAuthors(editors); }).catch(() => {});
 }

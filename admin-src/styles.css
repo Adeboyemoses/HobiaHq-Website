@@ -145,6 +145,19 @@ h1:focus,h1:focus-visible{outline:none}
 .check--ok{border-left-color:var(--green);background:#E3F6EF;color:var(--green);font-weight:600}
 .confirm__box--stack{display:grid;gap:10px;background:#FBF3F1;border-radius:10px;padding:12px}
 
+/* conflict: the unsaved local version, read-only, to copy */
+.conflict{border-color:#E7C3B9;background:#FBF3F1;display:grid;gap:12px;margin-bottom:22px}
+.conflict h2{margin:0}
+.conflict p{margin:0}
+.conflict__text{font:400 14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;width:100%;min-width:0;border:1.5px solid var(--line);border-radius:10px;padding:12px;background:var(--white);color:var(--ink);resize:vertical}
+.editor__surface[contenteditable="false"]{background:var(--paper);color:var(--slate)}
+
+/* sign in again, over the editor */
+.reauth{border:0;padding:0;border-radius:16px;background:transparent;max-width:calc(100vw - 24px)}
+.reauth::backdrop{background:rgba(4,21,29,.7)}
+.signin--embedded{min-height:0;padding:0;background:none;display:block}
+.signin--embedded .signin__card{box-shadow:none}
+
 /* body editor: a white page with the public article typography */
 .editor{background:var(--white);border:1.5px solid var(--line);border-radius:14px}
 .editor:focus-within{border-color:var(--green);box-shadow:0 0 0 3px rgba(11,110,85,.18)}

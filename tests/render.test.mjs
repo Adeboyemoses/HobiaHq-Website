@@ -36,3 +36,12 @@ test('bodyStats', () => {
   assert.deepEqual(bodyStats('one two three'), { words: 3, minutes: 1 });
   assert.equal(bodyStats('w '.repeat(440)).minutes, 2);
 });
+
+test('escaped < and & and plain > render as literal characters, never as markup', () => {
+  assert.equal(renderBody('a \\< b'), '<p>a &lt; b</p>\n');
+  assert.equal(renderBody('revenue > costs'), '<p>revenue &gt; costs</p>\n');
+  assert.equal(renderBody('\\&lt; is how you write it'), '<p>&amp;lt; is how you write it</p>\n');
+  const typed = renderBody('\\<script>alert(1)\\</script> and \\<img src=x onerror=alert(1)>');
+  assert.ok(!/<script|<img/i.test(typed), typed);
+  assert.ok(typed.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+});

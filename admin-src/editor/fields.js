@@ -151,5 +151,10 @@ export function createFields({ form, slug, published, liveSlug, onChange }) {
     };
   }
 
-  return { main, side, read, setAuthors, showProblems, showSlugError, focusTitle: () => title.focus() };
+  /** Locks every field (after a conflict). */
+  function setDisabled(flag) {
+    for (const el of [...main.querySelectorAll('input,textarea,select,button'), ...side.querySelectorAll('input,textarea,select,button')]) el.disabled = flag;
+  }
+
+  return { main, side, read, setAuthors, showProblems, showSlugError, setDisabled, focusTitle: () => title.focus() };
 }

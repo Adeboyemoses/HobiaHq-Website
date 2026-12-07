@@ -30,14 +30,15 @@ function loadTurnstile() {
   return turnstileLoading;
 }
 
-function card(...children) {
-  return h('main', { class: 'signin', id: 'main' },
+function card(embedded, ...children) {
+  return h(embedded ? 'div' : 'main', { class: embedded ? 'signin signin--embedded' : 'signin', id: embedded ? null : 'main' },
     h('div', { class: 'signin__card' },
       h('p', { class: 'brand brand--dark' }, 'Hobia ', h('span', null, 'Insights admin')),
       ...children));
 }
 
-export function renderLogin(root, { siteKey, onSignedIn, notice = '' }) {
+/* embedded: rendered inside the sign-in-again dialog over an open editor (no <main>, no full-page backdrop). */
+export function renderLogin(root, { siteKey, onSignedIn, notice = '', embedded = false }) {
   let email = '';
 
   function emailStep(prefill = '', message = '') {
@@ -70,8 +71,8 @@ export function renderLogin(root, { siteKey, onSignedIn, notice = '' }) {
     h('div', { class: 'actions' }, button),
     status);
 
-    mount(root, card(
-      h('h1', { tabindex: '-1' }, 'Sign in'),
+    mount(root, card(embedded,
+      h(embedded ? 'h2' : 'h1', { tabindex: '-1', id: embedded ? 'reauth-h' : null }, embedded ? 'Sign in again' : 'Sign in'),
       h('p', { class: 'muted' }, 'Enter the email address you were invited with. We will email you a six-digit code.'),
       form));
     if (message) status.show(message);
@@ -122,8 +123,8 @@ export function renderLogin(root, { siteKey, onSignedIn, notice = '' }) {
 
     const sent = h('p', { class: 'muted' }, 'If ', h('strong', null, email), ' is on the editors list, a code is on its way. Check your inbox and spam folder.');
 
-    mount(root, card(
-      h('h1', { tabindex: '-1' }, 'Check your email'),
+    mount(root, card(embedded,
+      h(embedded ? 'h2' : 'h1', { tabindex: '-1', id: embedded ? 'reauth-h' : null }, 'Check your email'),
       sent,
       form,
       h('div', { class: 'links' },

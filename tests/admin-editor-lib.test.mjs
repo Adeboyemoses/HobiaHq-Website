@@ -222,3 +222,48 @@ test('save: clean clears dirty when the content is back to what was saved, but n
   assert.equal(saveStatus(run([{ type: 'edit' }, { type: 'clean' }])).text, '');
   assert.equal(run([{ type: 'edit' }, { type: 'start' }, { type: 'clean' }]).dirty, true);
 });
+
+// ---- fix round 1
+import { escapeHtmlInMarkdown } from '../admin-src/lib/markdown.js';
+import { reconcileLostSave, unsavedText, stableJson } from '../admin-src/lib/recover.js';
+
+test('escapeHtmlInMarkdown: only what could start a tag, autolink, comment or entity', () => {
+  assert.equal(escapeHtmlInMarkdown('<script>alert(1)</script>'), '\\<script>alert(1)\\</script>');
+  assert.equal(escapeHtmlInMarkdown('<!-- x -->'), '\\<!-- x -->');
+  assert.equal(escapeHtmlInMarkdown('<https://x.com>'), '\\<https://x.com>');
+  assert.equal(escapeHtmlInMarkdown('a < b and revenue > costs'), 'a < b and revenue > costs');
+  assert.equal(escapeHtmlInMarkdown('R&D, &lt; and &#39;'), 'R&D, \\&lt; and \\&#39;');
+  assert.equal(escapeHtmlInMarkdown('a <3 b'), 'a <3 b');
+});
+
+const SENT = { doc: { title: 'T', description: '', date: '2026-12-07', author: 'Hobia', tags: [], takeaways: [], body: 'x', cover: null, canonical: null, noindex: false }, slug: 't' };
+const server = (over = {}) => ({ slug: 't', updated_at: 200, working: { ...SENT.doc }, ...over });
+
+test('stableJson ignores key order', () => {
+  assert.equal(stableJson({ a: 1, b: { d: 2, c: [1, { f: 1, e: 2 }] } }), stableJson({ b: { c: [1, { e: 2, f: 1 }], d: 2 }, a: 1 }));
+  assert.notEqual(stableJson({ a: 1 }), stableJson({ a: 2 }));
+});
+
+test('reconcileLostSave: our save landed -> saved with the new token', () => {
+  const reordered = { noindex: false, ...SENT.doc };
+  assert.deepEqual(reconcileLostSave({ sent: SENT, sentToken: 100, server: server({ working: reordered }) }), { kind: 'saved', token: 200 });
+});
+
+test('reconcileLostSave: nothing changed on the server -> unsaved (retry later)', () => {
+  assert.deepEqual(reconcileLostSave({ sent: SENT, sentToken: 100, server: server({ updated_at: 100, working: { ...SENT.doc, body: 'old' } }) }), { kind: 'unsaved' });
+});
+
+test('reconcileLostSave: someone else saved -> conflict', () => {
+  assert.deepEqual(reconcileLostSave({ sent: SENT, sentToken: 100, server: server({ working: { ...SENT.doc, body: 'theirs' } }) }), { kind: 'conflict' });
+  assert.deepEqual(reconcileLostSave({ sent: SENT, sentToken: 100, server: server({ slug: 'other' }) }), { kind: 'conflict' });
+  assert.deepEqual(reconcileLostSave({ sent: SENT, sentToken: 100, server: null }), { kind: 'unsaved' });
+});
+
+test('unsavedText: every field as plain text, body last', () => {
+  const text = unsavedText({ ...SENT.doc, title: 'My title', tags: ['a', 'b'], takeaways: ['one'], body: '## Hi\n\nThere' }, 'my-title');
+  assert.match(text, /^Title: My title\n/);
+  assert.match(text, /Address: \/insights\/my-title\/\n/);
+  assert.match(text, /Topics: a, b\n/);
+  assert.match(text, /In short:\n- one\n/);
+  assert.ok(text.endsWith('Article body (Markdown):\n\n## Hi\n\nThere\n'));
+});
