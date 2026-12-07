@@ -80,6 +80,10 @@ Set `draft: false` (or remove the line) and push to publish.
 
 `why-we-call-hobia-a-host.md`, `four-tools-no-conversation.md` and `built-for-here.md` are drafts. They are not on the public site. Read them with `npm run preview`, edit them, and turn Draft off one by one. The author is set to "Hobia". Put a person's name there only once that person has read and approved the piece.
 
+### If every editor is deleted
+
+The editors list lives in the database. If every editor is removed, the next login request seeds the addresses in `ADMIN_EMAILS` back in as admins, so you can always get back in.
+
 ## Setting up the admin sign-in (once, about ten minutes)
 
 The admin needs three things: a GitHub OAuth App, two secrets in Cloudflare, and automatic deploys.
