@@ -217,6 +217,7 @@ Things to know:
 - Publishing right now never depends on this workflow. The Publish button starts a deploy by itself.
 - GitHub pauses scheduled workflows in a repository with no activity for 60 days (it emails the repo admins). Scheduled articles would then wait. To resume: GitHub > Actions > "Scheduled publish" > Enable workflow, or push any commit. Run it by hand any time with "Run workflow".
 - Do not remove `workflow_dispatch` from `deploy.yml`; the scheduler uses it.
+- `POST /api/admin/deployed` (which marks due articles live) accepts only `Authorization: Bearer $BUILD_TOKEN`, never a signed-in session. `GET /api/admin/export` and `GET /api/admin/due` accept either.
 
 ## Changing things
 

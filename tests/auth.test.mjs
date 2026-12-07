@@ -265,6 +265,14 @@ test('(g) middleware: 401 without session, 403 without header, bearer only on ex
   const bearer = { headers: { Authorization: 'Bearer build-secret' } };
   assert.equal(await (await run('export', bearer)).text(), 'next');
   assert.equal(await (await run('deployed', { method: 'POST', ...bearer })).text(), 'next');
+  // M4: POST /deployed marks scheduled articles live, so only the build token may call it, never a session.
+  const sessionDeployed = await run('deployed', { method: 'POST', ...withCookie({ 'X-Hobia-Admin': '1' }) });
+  assert.equal(sessionDeployed.status, 401);
+  assert.deepEqual(await sessionDeployed.json(), { ok: false, error: 'unauthorized' });
+  assert.equal((await run('deployed', { method: 'POST', headers: { Authorization: 'Bearer wrong', 'X-Hobia-Admin': '1' } })).status, 401);
+  // export and due still accept a signed-in editor.
+  assert.equal(await (await run('export', withCookie())).text(), 'next');
+  assert.equal(await (await run('due', withCookie())).text(), 'next');
   assert.equal((await run('me', bearer)).status, 401);
   assert.equal((await run('articles', bearer)).status, 401);
   assert.equal((await run('export', { headers: { Authorization: 'Bearer wrong' } })).status, 401);

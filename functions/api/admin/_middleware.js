@@ -2,7 +2,8 @@
  * Guards every /api/admin/* route.
  *
  *   login, verify, config, logout   open (no session)
- *   export, deployed, due           session, or Authorization: Bearer <BUILD_TOKEN>
+ *   export, due                     session, or Authorization: Bearer <BUILD_TOKEN>
+ *   deployed                        Authorization: Bearer <BUILD_TOKEN> only (it marks scheduled articles live)
  *   everything else                 session
  *
  * Every non-GET request without a build token also needs X-Hobia-Admin: 1
@@ -14,6 +15,7 @@ import { json } from '../../../shared/http.js';
 
 const OPEN = new Set(['login', 'verify', 'config', 'logout']);
 const BUILD = new Set(['export', 'deployed', 'due']);
+const BUILD_ONLY = new Set(['deployed']);
 
 export async function onRequest(context) {
   const { request, env, next } = context;
@@ -23,6 +25,7 @@ export async function onRequest(context) {
   const route = new URL(request.url).pathname.replace(/^\/api\/admin\/?/, '').split('/')[0];
 
   if (BUILD.has(route) && buildTokenOk(env, request)) return next();
+  if (BUILD_ONLY.has(route)) return json({ ok: false, error: 'unauthorized' }, 401);
 
   const method = request.method.toUpperCase();
   if (method !== 'GET' && method !== 'HEAD' && request.headers.get('X-Hobia-Admin') !== '1') {
