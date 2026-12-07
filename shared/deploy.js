@@ -2,8 +2,13 @@
 
 export const deployConfigured = (env) => Boolean(env.GITHUB_DEPLOY_TOKEN && env.GITHUB_REPO);
 
-/** Starts a deploy. Resolves true on a 2xx from GitHub, false otherwise. The token is never logged. */
-export async function triggerDeploy(env) {
+export const DEPLOY_TIMEOUT_MS = 10000;
+
+/**
+ * Starts a deploy. Resolves true on a 2xx from GitHub, false otherwise (a 401 means the token expired or was revoked).
+ * Gives up after timeoutMs. The token is never logged.
+ */
+export async function triggerDeploy(env, { timeoutMs = DEPLOY_TIMEOUT_MS } = {}) {
   if (!deployConfigured(env)) {
     console.error('Deploy not triggered: GITHUB_DEPLOY_TOKEN or GITHUB_REPO is not set.');
     return false;
@@ -19,7 +24,8 @@ export async function triggerDeploy(env) {
         'User-Agent': 'hobia-insights-admin',
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ ref: 'main' })
+      body: JSON.stringify({ ref: 'main' }),
+      signal: AbortSignal.timeout(timeoutMs)
     });
     if (res.ok) return true;
     console.error(`Deploy trigger failed: GitHub answered ${res.status} for ${env.GITHUB_REPO}.`);
@@ -31,15 +37,16 @@ export async function triggerDeploy(env) {
 }
 
 /**
- * Handler helper: 'skipped' when not configured; 'queued' when handed to waitUntil
- * (the result is not awaited); otherwise awaits and reports 'queued' or 'failed'.
+ * Handler helper: 'skipped' when not configured; otherwise waits for GitHub (about 300 ms) and reports
+ * 'queued' or 'failed', so the editor can warn when the site was not rebuilt. Deliberately not handed to
+ * waitUntil: that would always answer 'queued' and hide an expired token. Never throws.
  */
-export async function queueDeploy(context) {
-  if (!deployConfigured(context.env)) return 'skipped';
-  const run = triggerDeploy(context.env);
-  if (typeof context.waitUntil === 'function') {
-    context.waitUntil(run);
-    return 'queued';
+export async function queueDeploy(context, opts) {
+  try {
+    if (!deployConfigured(context.env)) return 'skipped';
+    return (await triggerDeploy(context.env, opts)) ? 'queued' : 'failed';
+  } catch (e) {
+    console.error(`Deploy trigger failed: ${e?.message || e}`);
+    return 'failed';
   }
-  return (await run) ? 'queued' : 'failed';
 }

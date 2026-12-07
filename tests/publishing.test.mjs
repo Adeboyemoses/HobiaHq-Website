@@ -6,7 +6,7 @@ import {
   publishArticle, unpublishArticle, restoreVersion, buildExport, markDeployed, dueCount,
   BlockedError, AtError, ScheduleLiveError
 } from '../shared/publishing.js';
-import { triggerDeploy } from '../shared/deploy.js';
+import { triggerDeploy, queueDeploy } from '../shared/deploy.js';
 import { onRequest as middleware } from '../functions/api/admin/_middleware.js';
 import { onRequestPost as publishPost } from '../functions/api/admin/articles/[id]/publish.js';
 import { onRequestPost as unpublishPost } from '../functions/api/admin/articles/[id]/unpublish.js';
@@ -340,8 +340,8 @@ test('publish handler: blocked 422, invalid_at 400, conflict 409, deploy skipped
       request: req('x', { expectedUpdatedAt: cur.updated_at }), env: denv, data: { editor: ED }, params: p2, waitUntil: (pr) => waited.push(pr)
     });
     assert.equal((await queued.json()).deploy, 'queued');
-    assert.equal(waited.length, 1);
-    assert.equal(await waited[0], true);
+    // Changed rule (I1): the trigger is awaited in the request, never handed to waitUntil, so a failure is reported.
+    assert.equal(waited.length, 0);
   } finally {
     globalThis.fetch = realFetch; console.error = realErr;
   }
@@ -633,4 +633,43 @@ test('C1: an empty title or summary blocks publish and scheduling and writes not
     assert.equal(row.live, null);
   }
   assert.deepEqual((await buildExport(env, new Date())).articles, []);
+});
+
+test('I1: queueDeploy awaits the trigger and reports failure even when waitUntil exists', async () => {
+  const realFetch = globalThis.fetch, realErr = console.error;
+  console.error = () => {};
+  const env = { GITHUB_REPO: 'o/r', GITHUB_DEPLOY_TOKEN: 't' };
+  const ctx = (extra = {}) => ({ env, waitUntil: () => assert.fail('waitUntil must not be used'), ...extra });
+  try {
+    globalThis.fetch = async () => new Response(null, { status: 204 });
+    assert.equal(await queueDeploy(ctx()), 'queued');
+    globalThis.fetch = async () => new Response('Bad credentials', { status: 401 });
+    assert.equal(await queueDeploy(ctx()), 'failed', 'revoked or expired token');
+    globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
+    assert.equal(await queueDeploy(ctx()), 'failed', 'network error');
+    globalThis.fetch = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+    assert.equal(await queueDeploy(ctx(), { timeoutMs: 5 }), 'failed', 'a hung GitHub call times out');
+    assert.equal(await queueDeploy({ env: {} }), 'skipped', 'not configured');
+  } finally { globalThis.fetch = realFetch; console.error = realErr; }
+});
+
+test('I1: publish, schedule and unpublish responses report a failed deploy', async () => {
+  const realFetch = globalThis.fetch, realErr = console.error;
+  console.error = () => {};
+  const env = env0({ GITHUB_REPO: 'o/r', GITHUB_DEPLOY_TOKEN: 't' });
+  const waitUntil = () => {};
+  globalThis.fetch = async () => new Response(null, { status: 401 });
+  try {
+    const a = await ready(env, 'A');
+    const p = await publishPost({ request: req('x', { expectedUpdatedAt: a.updated_at }), env, data: { editor: ED }, params: { id: a.id }, waitUntil });
+    assert.equal((await p.json()).deploy, 'failed');
+    const u = await unpublishPost({ request: req('x'), env, data: { editor: ED }, params: { id: a.id }, waitUntil });
+    assert.equal((await u.json()).deploy, 'failed');
+    const cur = await getArticle(env, a.id);
+    const s = await publishPost({ request: req('x', { expectedUpdatedAt: cur.updated_at, at: new Date(Date.now() + HOUR).toISOString() }),
+      env, data: { editor: ED }, params: { id: a.id }, waitUntil });
+    const sb = await s.json();
+    assert.equal(sb.article.status, 'scheduled');
+    assert.equal(sb.deploy, 'failed');
+  } finally { globalThis.fetch = realFetch; console.error = realErr; }
 });

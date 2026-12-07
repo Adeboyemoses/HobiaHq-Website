@@ -88,10 +88,12 @@ npx wrangler d1 migrations apply hobiahq-admin --remote
 | `TURNSTILE_SITE_KEY` | `wrangler.toml` `[vars]` | The Turnstile site key |
 | `ADMIN_EMAILS` | Secret | The two writers' emails, separated by commas |
 | `BUILD_TOKEN` | Secret | Run `openssl rand -hex 32`. Use the same value in GitHub secrets |
-| `GITHUB_DEPLOY_TOKEN` | Secret | A fine-grained GitHub token for this one repository, with only "Actions: Read and write" |
+| `GITHUB_DEPLOY_TOKEN` | Secret | A fine-grained GitHub token for this one repository, with only "Actions: Read and write". It expires: see below |
 | `ZEPTO_TOKEN`, `MAIL_FROM`, `MAIL_TO` | Secret | Already used by the contact form. Set them again as Secrets if the dashboard no longer shows them after the first deploy |
 | `TURNSTILE_SECRET` | Secret | The Turnstile secret key. Also used by the form |
 | `ZEPTO_HOST` | Secret | Optional |
+
+**The deploy token expires.** Fine-grained GitHub tokens have an expiry date (at most a year). Write the date down where the team will see it, for example in the password manager entry and a calendar reminder a week before. When it expires, Publish still saves the article but the site is not rebuilt, and the editor shows "The site rebuild could not be started". To rotate: in GitHub, Settings, Developer settings, Fine-grained tokens, regenerate the token (or make a new one with the same single-repository "Actions: Read and write" access), then replace the `GITHUB_DEPLOY_TOKEN` secret with `npx wrangler pages secret put GITHUB_DEPLOY_TOKEN --project-name hobiahq` (or in the dashboard). Publish anything again, or run the Deploy workflow by hand, to rebuild.
 
 Do **not** set `ENVIRONMENT=dev` anywhere in production. It switches off the protections used for local work.
 

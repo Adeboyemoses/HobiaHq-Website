@@ -343,11 +343,14 @@ export async function renderEditor(main, ctx, id) {
         const res = await call(articleApi(id, 'publish'), { method: 'POST', body: at ? { expectedUpdatedAt: save.token, at } : { expectedUpdatedAt: save.token } });
         article = res.article;
         dispatch({ type: 'token', token: res.article.updated_at });
+        const note = deployNote(res.deploy);
         if (at && res.article.status === 'scheduled') {
-          pubStatus.show(`Scheduled for ${formatScheduled(Date.parse(at), TIME_ZONE)}. It goes live within about 15 minutes after that, plus build time.`, 'ok');
+          const when = `Scheduled for ${formatScheduled(Date.parse(at), TIME_ZONE)}.`;
+          // A failed rebuild here does not stop the schedule, but it usually means the deploy token needs attention.
+          if (res.deploy === 'failed') pubStatus.show(`${when} Warning: ${note}`, 'warn');
+          else pubStatus.show(`${when} It goes live within about 15 minutes after that, plus build time.`, 'ok');
           return;
         }
-        const note = deployNote(res.deploy);
         if (note) pubStatus.show(`Published in the admin. Warning: ${note}`, 'warn');
         else pubStatus.show('Publishing... live in about two minutes.', 'ok');
       } catch (err) {
@@ -378,7 +381,8 @@ export async function renderEditor(main, ctx, id) {
         const res = await call(articleApi(id, 'unpublish'), { method: 'POST' });
         article = res.article;
         dispatch({ type: 'token', token: res.article.updated_at });
-        pubStatus.show('Schedule cancelled. The article is a draft again.', 'ok');
+        if (res.deploy === 'failed') pubStatus.show(`Schedule cancelled. The article is a draft again. Warning: ${deployNote(res.deploy)}`, 'warn');
+        else pubStatus.show('Schedule cancelled. The article is a draft again.', 'ok');
         scheduleBtn.focus();
       } catch (err) {
         // The unpublish endpoint takes no expectedUpdatedAt, so a 'conflict' is not expected here.
