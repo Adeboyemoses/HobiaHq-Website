@@ -20,8 +20,6 @@
   Cache-Control: public, max-age=86400
 /assets/og/*
   Cache-Control: public, max-age=3600
-/assets/uploads/*
-  Cache-Control: public, max-age=86400
 
 # Machine-readable copies. Readable by any crawler, kept out of search results so they do not compete with the pages
 /llms.txt
