@@ -20,7 +20,10 @@ export function detectType(u8) {
   const at = (i, bytes) => bytes.every((b, j) => u8[i + j] === b);
   if (at(0, [0xff, 0xd8, 0xff])) return 'image/jpeg';
   if (at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
-  if (u8.length >= 12 && at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) return 'image/webp';
+  if (u8.length >= 16 && at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) {
+    const chunk = String.fromCharCode(u8[12], u8[13], u8[14], u8[15]);
+    if (chunk === 'VP8 ' || chunk === 'VP8L' || chunk === 'VP8X') return 'image/webp';
+  }
   return null;
 }
 
@@ -35,7 +38,8 @@ export async function storeImage(env, editor, bytes, claimedType) {
   if (size > MAX_BYTES) throw new MediaError('too_large');
   const type = detectType(new Uint8Array(bytes));
   if (!type) throw new MediaError('bad_type');
-  const claimed = String(claimedType || '').split(';')[0].trim().toLowerCase();
+  let claimed = String(claimedType || '').split(';')[0].trim().toLowerCase();
+  if (claimed === 'image/jpg') claimed = 'image/jpeg';
   if (claimed !== type) throw new MediaError(TYPES[claimed] ? 'type_mismatch' : 'bad_type');
 
   const key = `${await sha256Hex(bytes)}.${TYPES[type]}`;

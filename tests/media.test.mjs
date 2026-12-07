@@ -7,24 +7,43 @@ import { onRequestGet, onRequestHead } from '../functions/media/[[key]].js';
 
 const EDITOR = { email: 'ed@hobiahq.com', name: 'Ed', role: 'editor' };
 
-function fakeR2() {
+function fakeR2(log = []) {
   const m = new Map();
   return {
-    m,
-    puts: 0,
-    async put(k, v) { this.puts++; m.set(k, v); },
+    m, log, puts: 0, gets: 0, failPut: false,
+    async put(k, v) {
+      this.log.push('r2.put');
+      if (this.failPut) throw new Error('r2 down');
+      this.puts++; m.set(k, v);
+    },
     async get(k) {
+      this.gets++;
       if (!m.has(k)) return null;
-      const v = m.get(k);
-      return { body: new Response(v).body };
+      return { body: new Response(m.get(k)).body };
+    },
+    async head(k) { this.gets++; return m.has(k) ? { size: m.get(k).byteLength } : null; }
+  };
+}
+// Wraps the D1 shim so every prepare() is counted and INSERTs are logged.
+function countingDB(db, log) {
+  return {
+    prepares: 0,
+    prepare(sql) {
+      this.prepares++;
+      if (/^\s*INSERT/i.test(sql)) log.push('db.insert');
+      return db.prepare(sql);
     }
   };
 }
-const setup = () => ({ DB: createD1(), MEDIA: fakeR2() });
+const setup = () => {
+  const log = [];
+  return { DB: countingDB(createD1(), log), MEDIA: fakeR2(log), log };
+};
 
-function webp(extra = 4) {
-  const b = new Uint8Array(12 + extra);
+function webp(extra = 4, chunk = 'VP8 ') {
+  const b = new Uint8Array(16 + extra);
   b.set([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]);
+  b.set([...chunk].map((c) => c.charCodeAt(0)), 12);
   return b;
 }
 const png = () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -50,9 +69,11 @@ test('valid WebP is stored and served with immutable header', async () => {
   assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
   assert.equal(res.headers.get('Content-Security-Policy'), "default-src 'none'");
   assert.equal(res.headers.get('ETag'), `"${key}"`);
-  assert.equal((await res.arrayBuffer()).byteLength, 16);
+  assert.equal(res.headers.get('Content-Length'), '20');
+  assert.equal((await res.arrayBuffer()).byteLength, 20);
   const head = await onRequestHead({ env, request: new Request('https://x/media/' + key, { method: 'HEAD' }), params: { key: [key] } });
   assert.equal(head.status, 200);
+  assert.equal(head.headers.get('Content-Length'), '20');
   assert.equal(await head.text(), '');
 });
 
@@ -117,16 +138,48 @@ test('row present but object missing is 404', async () => {
   assert.equal(res.status, 404);
 });
 
-test('malformed keys are 404 without touching storage', async () => {
+test('malformed keys are 404 and never touch storage, even with row and object present', async () => {
   const env = setup();
   const hex = 'c'.repeat(64);
-  for (const params of [
-    { key: ['..', 'etc'] }, { key: ['../' + hex + '.png'] }, { key: [hex.toUpperCase() + '.png'] },
-    { key: [hex + '.gif'] }, { key: [hex + '.svg'] }, { key: [hex + '.jpeg.png'] }, { key: [hex, 'x'] }, { key: [] }, {}
-  ]) {
+  const bad = [
+    hex.toUpperCase() + '.png', hex + '.gif', hex + '.svg', hex + '.jpeg.png',
+    'c'.repeat(63) + '.png', 'c'.repeat(65) + '.png', '../' + hex + '.png', '..%2f' + hex + '.png', hex + '.png/../x'
+  ];
+  for (const key of bad) {
+    await env.DB.prepare('INSERT INTO media (key,type,size,created_at,created_by) VALUES (?,?,?,?,?)').bind(key, 'image/png', 3, 1, 'x').run();
+    await env.MEDIA.put(key, png());
+  }
+  const dbBefore = env.DB.prepares;
+  env.MEDIA.gets = 0;
+  for (const key of bad) {
+    const res = await onRequestGet({ env, request: new Request('https://x/media/'), params: { key: [key] } });
+    assert.equal(res.status, 404, key);
+  }
+  for (const params of [{ key: [hex + '.png', 'x'] }, { key: [] }, {}]) {
     const res = await onRequestGet({ env, request: new Request('https://x/media/'), params });
     assert.equal(res.status, 404, JSON.stringify(params));
   }
+  assert.equal(env.DB.prepares, dbBefore, 'DB untouched');
+  assert.equal(env.MEDIA.gets, 0, 'R2 untouched');
+});
+
+test('failing R2 put leaves no media row', async () => {
+  const env = setup();
+  env.MEDIA.failPut = true;
+  await assert.rejects(storeImage(env, EDITOR, ab(png()), 'image/png'));
+  assert.equal(env.log.includes('db.insert'), false);
+});
+
+test('R2 put happens before the row insert', async () => {
+  const env = setup();
+  await storeImage(env, EDITOR, ab(png()), 'image/png');
+  assert.deepEqual(env.log, ['r2.put', 'db.insert']);
+});
+
+test('WebP signature with a junk first chunk is rejected; image/jpg is accepted as jpeg', async () => {
+  const env = setup();
+  await rejects(storeImage(env, EDITOR, ab(webp(4, 'JUNK')), 'image/webp'), 'bad_type');
+  assert.match((await storeImage(env, EDITOR, ab(jpg()), 'image/jpg')).key, /\.jpg$/);
 });
 
 const postReq = (body, headers = {}) => new Request('https://x/api/admin/media', {
@@ -165,4 +218,52 @@ test('POST handler: 400 for bad type and for mismatch', async () => {
   res = await onRequestPost({ env, data: { editor: EDITOR }, request: postReq(png(), { 'Content-Type': 'image/jpeg' }) });
   assert.equal(res.status, 400);
   assert.equal((await res.json()).error, 'type_mismatch');
+});
+
+function streamReq(total, { chunk = 64 * 1024, header, prefix = png() } = {}) {
+  const state = { pulled: 0 };
+  let sent = 0;
+  const body = new ReadableStream({
+    pull(c) {
+      if (sent >= total) return c.close();
+      const n = Math.min(chunk, total - sent);
+      const u = new Uint8Array(n);
+      if (sent === 0) u.set(prefix.subarray(0, Math.min(prefix.length, n)));
+      sent += n; state.pulled += n;
+      c.enqueue(u);
+    }
+  });
+  const h = { 'Content-Type': 'image/png' };
+  if (header !== undefined) h['Content-Length'] = String(header);
+  return { state, request: { headers: new Headers(h), body } };
+}
+
+test('POST: streamed body over 5 MB with no Content-Length gives 413 and stops reading early', async () => {
+  const total = 200 * 1024 * 1024;
+  const { state, request } = streamReq(total);
+  const res = await onRequestPost({ env: setup(), data: { editor: EDITOR }, request });
+  assert.equal(res.status, 413);
+  assert.equal((await res.json()).error, 'too_large');
+  assert.ok(state.pulled < MAX_BYTES + 4 * 1024 * 1024, `pulled ${state.pulled}`);
+  assert.ok(state.pulled < total / 10);
+});
+
+test('POST: lying small Content-Length with a big body gives 413', async () => {
+  const { request } = streamReq(MAX_BYTES + 1, { header: 10 });
+  const res = await onRequestPost({ env: setup(), data: { editor: EDITOR }, request });
+  assert.equal(res.status, 413);
+});
+
+test('POST: exactly 5 MB streamed is accepted', async () => {
+  const { request } = streamReq(MAX_BYTES);
+  const res = await onRequestPost({ env: setup(), data: { editor: EDITOR }, request });
+  assert.equal(res.status, 200);
+});
+
+test('POST: body read error gives 400 bad_request', async () => {
+  const body = new ReadableStream({ pull() { throw new Error('client aborted'); } });
+  const res = await onRequestPost({ env: setup(), data: { editor: EDITOR },
+    request: { headers: new Headers({ 'Content-Type': 'image/png' }), body } });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, 'bad_request');
 });
