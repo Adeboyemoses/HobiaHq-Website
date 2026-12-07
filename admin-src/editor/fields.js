@@ -16,7 +16,7 @@ export function createFields({ form, slug, published, liveSlug, cover: savedCove
 
   // ---- title and summary
   const title = h('input', { id: 'f-title', class: 'input--title', type: 'text', maxlength: String(LIMITS.title), value: form.title, autocomplete: 'off', required: true });
-  const summary = h('textarea', { id: 'f-summary', rows: '3', maxlength: String(LIMITS.description));
+  const summary = h('textarea', { id: 'f-summary', rows: '3', maxlength: String(LIMITS.description) });
   summary.value = form.description;
 
   // ---- address (slug)
