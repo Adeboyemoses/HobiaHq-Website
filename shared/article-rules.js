@@ -59,9 +59,24 @@ export function validateDoc(doc) {
   return m;
 }
 
+/**
+ * What every public article must have. The one rule set shared by checklist() (so publishArticle and the editor refuse)
+ * and by build.mjs validateExport (so the build cannot reject what publishing accepted). [{ field, message }], empty when fine.
+ */
+export function publicArticleProblems(doc) {
+  const p = [];
+  const filled = (v) => isStr(v) && v.trim() !== '';
+  if (!filled(doc?.title)) p.push({ field: 'title', message: 'Add a title.' });
+  if (!filled(doc?.description)) p.push({ field: 'description', message: 'Add a summary (it appears in search results).' });
+  if (!isDate(doc?.date)) p.push({ field: 'date', message: 'Add a real date (YYYY-MM-DD).' });
+  return p;
+}
+
 /** Pre-publish checks. Blocking items stop a publish; warnings are advice. */
 export function checklist(doc) {
-  const blocking = [], warnings = [];
+  const required = publicArticleProblems(doc);
+  const blocking = required.map((p) => p.message), warnings = [];
+  const missing = new Set(required.map((p) => p.field));
   const body = String(doc?.body ?? '');
   if (!doc?.cover) blocking.push('Add a cover image.');
   else if (!String(doc.cover.alt ?? '').trim()) blocking.push('Add a description (alt text) for the cover image.');
@@ -69,10 +84,10 @@ export function checklist(doc) {
     if (!m[1].trim()) { blocking.push('An image in the article has no description (alt text).'); break; }
   }
   const sum = meter(doc?.description, SUMMARY_RANGE);
-  if (sum.state === 'short') warnings.push(`The summary is a bit short. Aim for ${SUMMARY_RANGE.min} to ${SUMMARY_RANGE.max} characters.`);
+  if (sum.state === 'short' && !missing.has('description')) warnings.push(`The summary is a bit short. Aim for ${SUMMARY_RANGE.min} to ${SUMMARY_RANGE.max} characters.`);
   if (sum.state === 'long') warnings.push(`The summary is a bit long and may be cut off in search results. Aim for ${SUMMARY_RANGE.min} to ${SUMMARY_RANGE.max} characters.`);
   const ttl = meter(doc?.title, TITLE_RANGE);
-  if (ttl.state === 'short') warnings.push(`The title is a bit short. Aim for ${TITLE_RANGE.min} to ${TITLE_RANGE.max} characters.`);
+  if (ttl.state === 'short' && !missing.has('title')) warnings.push(`The title is a bit short. Aim for ${TITLE_RANGE.min} to ${TITLE_RANGE.max} characters.`);
   if (ttl.state === 'long') warnings.push(`The title is over ${TITLE_RANGE.max} characters and may be cut off in search results.`);
   if (!doc?.tags?.length) warnings.push('Add at least one topic.');
   if (!doc?.takeaways?.length) warnings.push('Add some "In short" points.');

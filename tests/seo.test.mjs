@@ -119,3 +119,21 @@ test('sendableDoc: stored null stays null; a valid or empty canonical is sent as
   const t2 = docFromForm(base, { ...formFromDoc(base), canonical: 'nope2' }, 'b');
   assert.equal(JSON.stringify(sendableDoc(typed, null)), JSON.stringify(sendableDoc(t2, null)));
 });
+
+test('checklist: an empty (trimmed) title or summary blocks publishing; short and long stay warnings', () => {
+  const t = checklist(doc({ title: '   ' }));
+  assert.ok(t.blocking.includes('Add a title.'));
+  const d = checklist(doc({ description: ' \n ' }));
+  assert.ok(d.blocking.includes('Add a summary (it appears in search results).'));
+  assert.ok(!d.warnings.some((w) => /summary/i.test(w)), 'no duplicate "summary is short" warning when it is empty');
+  assert.equal(checklist(doc({ description: s(5) })).blocking.length, 0);
+  assert.equal(checklist(doc({ description: s(500) })).blocking.length, 0);
+  assert.equal(checklist(doc({ title: s(2) })).blocking.length, 0);
+});
+
+test('publicArticleProblems is the one rule set for publish and build', async () => {
+  const { publicArticleProblems } = await import('../shared/article-rules.js');
+  assert.deepEqual(publicArticleProblems(doc()), []);
+  assert.deepEqual(publicArticleProblems(doc({ title: ' ', description: '', date: '2026-02-31' })).map((p) => p.field), ['title', 'description', 'date']);
+  assert.deepEqual(publicArticleProblems(null).map((p) => p.field), ['title', 'description', 'date']);
+});

@@ -7,6 +7,7 @@ import { SITE, shell, esc, abs, iso, fmtDate, rule, eyebrow, pageHead, cta, post
 import { pages } from './src/pages.mjs';
 import { renderBody, slugify, bodyStats } from './shared/render.mjs';
 import { articleMarkup } from './shared/article-view.mjs';
+import { publicArticleProblems } from './shared/article-rules.js';
 
 const argv = process.argv.slice(2);
 const flag = name => { const i = argv.indexOf(name); if (i === -1) return null; if (!argv[i + 1] || argv[i + 1].startsWith('--')) fail(`${name} needs a value`); return argv[i + 1]; };
@@ -45,7 +46,9 @@ function validateExport(x) {
   const paths = new Set();
   x.articles.forEach((a, i) => {
     const name = `article #${i + 1}${a?.slug ? ` (${a.slug})` : ''}`;
-    for (const k of ['slug', 'title', 'description', 'date']) if (!a || !a[k]) fail(`${name} is missing "${k}"`);
+    if (!a || !a.slug) fail(`${name} is missing "slug"`);
+    // The same rule publishArticle applies (shared/article-rules.js), so a published article can never fail here.
+    for (const p of publicArticleProblems(a)) fail(`${name} is missing "${p.field}"${p.field === 'date' ? ' or it is not a real YYYY-MM-DD date' : ''}`);
     if (typeof a.slug !== 'string' || !slugify(a.slug) || slugify(a.slug) !== a.slug) fail(`${name} has an invalid slug`);
     if (!realDate(a.date)) fail(`${name} "date" must be a real YYYY-MM-DD date`);
     if (a.updated != null && !realDate(a.updated)) fail(`${name} "updated" must be a real YYYY-MM-DD date`);

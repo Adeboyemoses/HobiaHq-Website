@@ -169,3 +169,33 @@ test('SEO fields set in the admin reach the build (temp export, fixture untouche
   assert.match(html, /<link rel="canonical" href="https:\/\/hobiahq\.com\/elsewhere\/">/);
   for (const p of ['sitemap.xml', 'insights/feed.xml', 'insights/index.html']) assert.ok(!read(o, p).includes('plain-no-cover'), p);
 });
+
+test('C1: anything publishArticle accepts passes the build export check', async () => {
+  const { createD1 } = await import('./helpers/d1.mjs');
+  const { createArticle, saveArticle } = await import('../shared/articles.js');
+  const { publishArticle, buildExport, BlockedError } = await import('../shared/publishing.js');
+  const ED = { email: 'ed@hobiahq.com', name: 'Ed', role: 'editor' };
+  const env = { DB: createD1() };
+  const cover = { key: 'b'.repeat(64) + '.webp', alt: 'a cover', width: 10, height: 10 };
+  const base = { date: '2026-12-07', author: 'Ed', tags: [], takeaways: [], body: 'hi', cover, canonical: null, noindex: false };
+  // Edge cases: minimal fields, whitespace-only fields, very short and very long text.
+  const cases = [
+    { title: 'T', description: 'd' }, { title: ' ', description: 'd' }, { title: 'T', description: '  ' }, { title: '', description: '' },
+    { title: 'x'.repeat(200), description: 'y'.repeat(400) }, { title: ' padded ', description: ' padded ' }
+  ];
+  let accepted = 0;
+  for (const c of cases) {
+    const a = await createArticle(env, ED, { title: 'Case' });
+    const s = await saveArticle(env, a.id, { doc: { ...base, ...c }, slug: a.slug, expectedUpdatedAt: a.updated_at, editor: ED, makeVersion: false });
+    try { await publishArticle(env, a.id, ED, { expectedUpdatedAt: s.updated_at }); accepted++; } catch (e) { if (!(e instanceof BlockedError)) throw e; }
+  }
+  assert.equal(accepted, 3, 'the three cases with a real title and summary publish');
+  const f = path.join(tmp(), 'published.json'); fs.writeFileSync(f, JSON.stringify(await buildExport(env, new Date())));
+  const r = run(['--local', f, '--out', tmp()]);
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('C1: a whitespace-only title or summary fails the build with the field name', () => {
+  let x = good(); x.articles[0].title = '   '; let r = buildWith(x); assert.notEqual(r.status, 0); assert.match(r.stderr, /"title"/);
+  x = good(); x.articles[0].description = ' '; r = buildWith(x); assert.notEqual(r.status, 0); assert.match(r.stderr, /"description"/);
+});

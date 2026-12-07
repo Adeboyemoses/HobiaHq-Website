@@ -619,3 +619,18 @@ test('restore with keepCurrent adds no version when the working copy is already 
   assert.equal(r2.working.title, 'v2');
   assert.equal((await listVersions(env, a.id)).length, 4);
 });
+
+// ---- final fix wave ----
+
+test('C1: an empty title or summary blocks publish and scheduling and writes nothing', async () => {
+  const env = env0();
+  for (const over of [{ description: '' }, { description: '   ' }, { title: '  ' }]) {
+    const a = await ready(env, 'A' + Math.random().toString(36).slice(2, 6), over);
+    await assert.rejects(pub(env, a), (e) => e instanceof BlockedError && e.blocking.length > 0, JSON.stringify(over));
+    await assert.rejects(pub(env, a, { at: new Date(Date.now() + HOUR).toISOString() }), (e) => e instanceof BlockedError);
+    const row = await getArticle(env, a.id);
+    assert.equal(row.status, 'draft');
+    assert.equal(row.live, null);
+  }
+  assert.deepEqual((await buildExport(env, new Date())).articles, []);
+});
