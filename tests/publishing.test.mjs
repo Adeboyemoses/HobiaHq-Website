@@ -1,0 +1,374 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createD1 } from './helpers/d1.mjs';
+import { createArticle, getArticle, saveArticle, listVersions, ConflictError, SlugError } from '../shared/articles.js';
+import {
+  publishArticle, unpublishArticle, restoreVersion, buildExport, markDeployed, dueCount,
+  BlockedError, AtError, ScheduleLiveError
+} from '../shared/publishing.js';
+import { triggerDeploy } from '../shared/deploy.js';
+import { onRequest as middleware } from '../functions/api/admin/_middleware.js';
+import { onRequestPost as publishPost } from '../functions/api/admin/articles/[id]/publish.js';
+import { onRequestPost as unpublishPost } from '../functions/api/admin/articles/[id]/unpublish.js';
+import { onRequestPost as restorePost } from '../functions/api/admin/articles/[id]/restore.js';
+import { onRequestGet as exportGet } from '../functions/api/admin/export.js';
+import { onRequestPost as deployedPost } from '../functions/api/admin/deployed.js';
+import { onRequestGet as dueGet } from '../functions/api/admin/due.js';
+
+const ED = { email: 'ed@hobiahq.com', name: 'Ed', role: 'editor' };
+const env0 = (extra = {}) => ({ DB: createD1(), ...extra });
+const doc = (over = {}) => ({
+  title: 'T', description: 'd', date: '2026-12-07', author: 'Ed', tags: [], takeaways: [], body: 'hi',
+  cover: { key: 'k.webp', alt: 'a cover', width: 10, height: 10 }, canonical: null, noindex: false, ...over
+});
+const HOUR = 3600_000;
+
+async function ready(env, title = 'A', over = {}) {
+  const a = await createArticle(env, ED, { title });
+  return saveArticle(env, a.id, { doc: doc({ title, ...over }), slug: a.slug, expectedUpdatedAt: a.updated_at, editor: ED, makeVersion: false });
+}
+const save = (env, a, over = {}, slug = a.slug) =>
+  saveArticle(env, a.id, { doc: { ...a.working, ...over }, slug, expectedUpdatedAt: a.updated_at, editor: ED, makeVersion: false });
+const pub = (env, a, opts = {}) => publishArticle(env, a.id, ED, { expectedUpdatedAt: a.updated_at, ...opts });
+const redirects = async (env) => (await buildExport(env, new Date())).redirects;
+
+test('publish without a cover is blocked and writes nothing', async () => {
+  const env = env0();
+  const a = await createArticle(env, ED, { title: 'A' });
+  await assert.rejects(pub(env, a), (e) => e instanceof BlockedError && e.status === 422 && e.blocking.includes('Add a cover image.'));
+  const row = await getArticle(env, a.id);
+  assert.equal(row.status, 'draft');
+  assert.equal(row.live, null);
+  assert.equal((await listVersions(env, a.id)).length, 0);
+});
+
+test('publish snapshots working into live with slug and updated; later edits leave live and export alone', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const p = await pub(env, a);
+  assert.equal(p.status, 'live');
+  assert.equal(typeof p.published_at, 'number');
+  assert.equal(p.publish_at, null);
+  assert.deepEqual(p.working, a.working, 'working untouched');
+  assert.equal(p.live.slug, 'a');
+  assert.equal(p.live.title, 'A');
+  assert.equal(p.live.updated, new Date().toISOString().slice(0, 10));
+  assert.notEqual(p.updated_at, a.updated_at);
+  const versions = await listVersions(env, a.id);
+  assert.deepEqual(versions.map((v) => v.kind), ['publish']);
+
+  const before = await buildExport(env, new Date());
+  assert.equal(typeof before.generated_at, 'number');
+  assert.equal(before.articles.length, 1);
+  assert.equal(before.articles[0].title, 'A');
+  assert.equal(before.articles[0].slug, 'a');
+
+  await save(env, p, { title: 'Half finished' });
+  const after = await buildExport(env, new Date());
+  assert.deepEqual(after.articles, before.articles);
+  assert.equal((await getArticle(env, a.id)).live.title, 'A');
+});
+
+test('stale expectedUpdatedAt on publish is a ConflictError', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  await save(env, a, { title: 'B' });
+  await assert.rejects(pub(env, a), ConflictError);
+  assert.equal((await getArticle(env, a.id)).live, null);
+});
+
+test('a stale publish after unpublish cannot resurrect the article', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const p = await pub(env, a);
+  await unpublishArticle(env, a.id, ED);
+  await assert.rejects(publishArticle(env, a.id, ED, { expectedUpdatedAt: p.updated_at }), ConflictError);
+  const row = await getArticle(env, a.id);
+  assert.equal(row.status, 'draft');
+  assert.equal(row.live, null);
+  assert.equal((await listVersions(env, a.id)).length, 1);
+});
+
+test('a publish that loses a same-millisecond race to unpublish writes nothing', async () => {
+  const env = env0();
+  const real = Date.now; Date.now = () => 1_800_000_000_000;
+  try {
+    let a = await ready(env, 'a');
+    a = await pub(env, a);
+    a = await save(env, a, {}, 'b');
+    const batch = env.DB.batch.bind(env.DB);
+    let raced = false;
+    env.DB.batch = async (stmts) => {
+      if (!raced) { raced = true; env.DB.batch = batch; await unpublishArticle(env, a.id, ED); }
+      return batch(stmts);
+    };
+    await assert.rejects(pub(env, a), ConflictError);
+    const row = await getArticle(env, a.id);
+    assert.equal(row.status, 'draft');
+    assert.equal(row.live, null);
+    assert.equal((await listVersions(env, a.id)).length, 1);
+    assert.deepEqual(await redirects(env), []);
+  } finally { Date.now = real; }
+});
+
+test('invalid at is an AtError; a past at publishes now', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  await assert.rejects(pub(env, a, { at: 'next tuesday' }), (e) => e instanceof AtError && e.status === 400);
+  const p = await pub(env, a, { at: new Date(Date.now() - HOUR).toISOString() });
+  assert.equal(p.status, 'live');
+});
+
+test('scheduled article: out of export before publish_at, in after, and markDeployed flips it', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const at = Date.now() + HOUR;
+  const s = await pub(env, a, { at: new Date(at).toISOString() });
+  assert.equal(s.status, 'scheduled');
+  assert.equal(s.publish_at, at);
+  assert.equal((await buildExport(env, new Date())).articles.length, 0);
+  assert.equal(await dueCount(env, Date.now()), 0);
+  assert.equal(await markDeployed(env, Date.now()), 0);
+  assert.equal((await getArticle(env, a.id)).status, 'scheduled');
+
+  const later = at + 1000;
+  assert.equal((await buildExport(env, new Date(later))).articles.length, 1);
+  assert.equal(await dueCount(env, later), 1);
+  assert.equal(await markDeployed(env, later), 1);
+  const row = await getArticle(env, a.id);
+  assert.equal(row.status, 'live');
+  assert.equal(row.published_at, at);
+  assert.equal(await dueCount(env, later), 0);
+});
+
+test('markDeployed with asOf does not flip an article that became due after the export was built', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const at = Date.now() + HOUR;
+  await pub(env, a, { at: new Date(at).toISOString() });
+  const exp = await buildExport(env, new Date(at - 1000));
+  assert.equal(exp.articles.length, 0);
+  assert.equal(await markDeployed(env, at + 1000, exp.generated_at), 0);
+  assert.equal((await getArticle(env, a.id)).status, 'scheduled');
+  assert.equal(await markDeployed(env, at + 2000, at + 1500), 1);
+});
+
+test('markDeployed deletes expired rate limits, login codes and sessions', async () => {
+  const env = env0();
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 1, ?), (?, 1, ?)').bind('old', now - 1, 'new', now + HOUR),
+    env.DB.prepare('INSERT INTO login_codes (email, code_hash, expires_at) VALUES (?, ?, ?), (?, ?, ?)').bind('a@x', 'h', now - 1, 'b@x', 'h', now + HOUR),
+    env.DB.prepare('INSERT INTO sessions (token_hash, email, expires_at) VALUES (?, ?, ?), (?, ?, ?)').bind('t1', 'a@x', now - 1, 't2', 'b@x', now + HOUR)
+  ]);
+  await markDeployed(env, now);
+  const keys = async (sql) => (await env.DB.prepare(sql).all()).results.map((r) => r.k);
+  assert.deepEqual(await keys('SELECT key AS k FROM rate_limits'), ['new']);
+  assert.deepEqual(await keys('SELECT email AS k FROM login_codes'), ['b@x']);
+  assert.deepEqual(await keys('SELECT token_hash AS k FROM sessions'), ['t2']);
+});
+
+test('scheduling an already live article is refused', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const p = await pub(env, a);
+  await assert.rejects(pub(env, p, { at: new Date(Date.now() + HOUR).toISOString() }), ScheduleLiveError);
+  assert.equal((await getArticle(env, a.id)).status, 'live');
+
+  const b = await ready(env, 'B');
+  const at = Date.now() + HOUR;
+  const s = await pub(env, b, { at: new Date(at).toISOString() });
+  const rescheduleBeforeDue = await publishArticle(env, b.id, ED, { expectedUpdatedAt: s.updated_at, at: new Date(at + HOUR).toISOString() });
+  assert.equal(rescheduleBeforeDue.publish_at, at + HOUR, 'a not-yet-due schedule can move');
+  await assert.rejects(
+    publishArticle(env, b.id, ED, { expectedUpdatedAt: rescheduleBeforeDue.updated_at, at: new Date(at + 5 * HOUR).toISOString() }, at + 2 * HOUR),
+    ScheduleLiveError, 'a due (already exported) schedule cannot move later');
+});
+
+test('slug changes: A->B redirects, B->C leaves no chain, C->A leaves no loop', async () => {
+  const env = env0();
+  let a = await ready(env, 'a');
+  a = await pub(env, a);
+  a = await pub(env, await save(env, a, {}, 'b'));
+  assert.deepEqual(await redirects(env), [{ from: '/insights/a/', to: '/insights/b/' }]);
+  a = await pub(env, await save(env, a, {}, 'c'));
+  assert.deepEqual(await redirects(env), [
+    { from: '/insights/a/', to: '/insights/c/' }, { from: '/insights/b/', to: '/insights/c/' }
+  ]);
+  a = await pub(env, await save(env, a, {}, 'a'));
+  assert.deepEqual(await redirects(env), [
+    { from: '/insights/b/', to: '/insights/a/' }, { from: '/insights/c/', to: '/insights/a/' }
+  ]);
+  a = await pub(env, a);
+  assert.equal((await redirects(env)).length, 2, 'same slug publishes add nothing');
+});
+
+test('a live slug stays taken after the working slug changes; the article itself can take it back', async () => {
+  const env = env0();
+  let a = await ready(env, 'a');
+  a = await pub(env, a);
+  a = await save(env, a, {}, 'a-new');
+  const other = await createArticle(env, ED, { title: 'a' });
+  assert.equal(other.slug, 'a-2', 'uniqueSlug skips the live slug');
+  await assert.rejects(save(env, other, {}, 'a'), SlugError);
+  const back = await save(env, a, {}, 'a');
+  assert.equal(back.slug, 'a');
+});
+
+test('unpublish removes the article from export and the redirects pointing at it', async () => {
+  const env = env0();
+  let a = await ready(env, 'a');
+  a = await pub(env, a);
+  a = await pub(env, await save(env, a, {}, 'b'));
+  const keep = await pub(env, await ready(env, 'k'));
+  assert.ok(keep);
+  const u = await unpublishArticle(env, a.id, ED);
+  assert.equal(u.status, 'draft');
+  assert.equal(u.live, null);
+  const exp = await buildExport(env, new Date());
+  assert.deepEqual(exp.articles.map((x) => x.slug), ['k']);
+  assert.deepEqual(exp.redirects, []);
+});
+
+test('export sorts newest first and returns live docs', async () => {
+  const env = env0();
+  await pub(env, await ready(env, 'old', { date: '2025-01-01' }));
+  await pub(env, await ready(env, 'new', { date: '2026-06-01' }));
+  await ready(env, 'draft-only');
+  const exp = await buildExport(env, new Date());
+  assert.deepEqual(exp.articles.map((x) => [x.slug, x.date]), [['new', '2026-06-01'], ['old', '2025-01-01']]);
+});
+
+test('restoreVersion loads a version into working only', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const p = await pub(env, a);
+  const edited = await pub(env, await save(env, p, { title: 'Second' }));
+  const first = (await listVersions(env, a.id)).at(-1);
+  await assert.rejects(restoreVersion(env, a.id, first.id, ED, a.updated_at), ConflictError);
+  const r = await restoreVersion(env, a.id, first.id, ED, edited.updated_at);
+  assert.equal(r.working.title, 'A');
+  assert.equal(r.live.title, 'Second');
+  assert.ok(r.updated_at > edited.updated_at);
+  assert.equal(await restoreVersion(env, a.id, 999999, ED, r.updated_at), null);
+});
+
+test('triggerDeploy posts workflow_dispatch with the right URL and headers', async () => {
+  const calls = [];
+  const realFetch = globalThis.fetch, realErr = console.error;
+  const errors = [];
+  console.error = (...args) => errors.push(args.join(' '));
+  try {
+    globalThis.fetch = async (url, init) => { calls.push({ url, init }); return new Response(null, { status: 204 }); };
+    const env = { GITHUB_REPO: 'hobia/site', GITHUB_DEPLOY_TOKEN: 'secret-token' };
+    assert.equal(await triggerDeploy(env), true);
+    assert.equal(calls[0].url, 'https://api.github.com/repos/hobia/site/actions/workflows/deploy.yml/dispatches');
+    assert.equal(calls[0].init.method, 'POST');
+    assert.equal(calls[0].init.headers.Authorization, 'Bearer secret-token');
+    assert.equal(calls[0].init.headers.Accept, 'application/vnd.github+json');
+    assert.equal(calls[0].init.headers['X-GitHub-Api-Version'], '2022-11-28');
+    assert.ok(calls[0].init.headers['User-Agent']);
+    assert.deepEqual(JSON.parse(calls[0].init.body), { ref: 'main' });
+
+    globalThis.fetch = async () => new Response('nope', { status: 403 });
+    assert.equal(await triggerDeploy(env), false);
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    assert.equal(await triggerDeploy(env), false);
+    assert.equal(await triggerDeploy({}), false);
+    assert.ok(errors.length >= 3);
+    assert.ok(errors.every((e) => !e.includes('secret-token')), 'token never logged');
+  } finally {
+    globalThis.fetch = realFetch; console.error = realErr;
+  }
+});
+
+// ---- handlers ----
+
+const req = (path, body, method = 'POST') => new Request(`https://hobiahq.com/api/admin/${path}`, {
+  method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body)
+});
+
+test('export without a bearer token is 401 through the middleware', async () => {
+  const env = env0({ BUILD_TOKEN: 'build-secret' });
+  const next = async () => exportGet({ env });
+  const no = await middleware({ request: new Request('https://hobiahq.com/api/admin/export'), env, data: {}, next });
+  assert.equal(no.status, 401);
+  const yes = await middleware({
+    request: new Request('https://hobiahq.com/api/admin/export', { headers: { Authorization: 'Bearer build-secret' } }), env, data: {}, next
+  });
+  assert.equal(yes.status, 200);
+  const body = await yes.json();
+  assert.deepEqual(Object.keys(body).sort(), ['articles', 'generated_at', 'redirects']);
+});
+
+test('publish handler: blocked 422, invalid_at 400, conflict 409, deploy skipped/queued/failed', async () => {
+  const env = env0();
+  const bare = await createArticle(env, ED, { title: 'Bare' });
+  const params = { id: bare.id };
+  const r422 = await publishPost({ request: req('x', { expectedUpdatedAt: bare.updated_at }), env, data: { editor: ED }, params });
+  assert.equal(r422.status, 422);
+  const b422 = await r422.json();
+  assert.equal(b422.error, 'blocked');
+  assert.ok(b422.blocking.length > 0);
+
+  const a = await ready(env, 'A');
+  const p2 = { id: a.id };
+  const r400 = await publishPost({ request: req('x', { at: 'soon', expectedUpdatedAt: a.updated_at }), env, data: { editor: ED }, params: p2 });
+  assert.equal(r400.status, 400);
+  assert.equal((await r400.json()).error, 'invalid_at');
+  const r409 = await publishPost({ request: req('x', { expectedUpdatedAt: 1 }), env, data: { editor: ED }, params: p2 });
+  assert.equal(r409.status, 409);
+
+  const ok = await publishPost({ request: req('x', { expectedUpdatedAt: a.updated_at }), env, data: { editor: ED }, params: p2 });
+  assert.equal(ok.status, 200);
+  const okBody = await ok.json();
+  assert.equal(okBody.deploy, 'skipped');
+  assert.equal(okBody.article.status, 'live');
+
+  const realFetch = globalThis.fetch, realErr = console.error;
+  console.error = () => {};
+  try {
+    const denv = { ...env, GITHUB_REPO: 'o/r', GITHUB_DEPLOY_TOKEN: 't' };
+    globalThis.fetch = async () => new Response(null, { status: 500 });
+    const failed = await unpublishPost({ request: req('x'), env: denv, data: { editor: ED }, params: p2 });
+    assert.equal((await failed.json()).deploy, 'failed');
+
+    globalThis.fetch = async () => new Response(null, { status: 204 });
+    const waited = [];
+    const cur = await getArticle(env, a.id);
+    const queued = await publishPost({
+      request: req('x', { expectedUpdatedAt: cur.updated_at }), env: denv, data: { editor: ED }, params: p2, waitUntil: (pr) => waited.push(pr)
+    });
+    assert.equal((await queued.json()).deploy, 'queued');
+    assert.equal(waited.length, 1);
+    assert.equal(await waited[0], true);
+  } finally {
+    globalThis.fetch = realFetch; console.error = realErr;
+  }
+
+  const missing = await unpublishPost({ request: req('x'), env, data: { editor: ED }, params: { id: 'nope' } });
+  assert.equal(missing.status, 404);
+});
+
+test('restore handler, deployed and due handlers', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const p = await pub(env, a);
+  const v = (await listVersions(env, a.id))[0];
+  const r409 = await restorePost({ request: req('x', { versionId: v.id, expectedUpdatedAt: 1 }), env, data: { editor: ED }, params: { id: a.id } });
+  assert.equal(r409.status, 409);
+  const r404 = await restorePost({ request: req('x', { versionId: 424242, expectedUpdatedAt: p.updated_at }), env, data: { editor: ED }, params: { id: a.id } });
+  assert.equal(r404.status, 404);
+  const ok = await restorePost({ request: req('x', { versionId: v.id, expectedUpdatedAt: p.updated_at }), env, data: { editor: ED }, params: { id: a.id } });
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).article.working.title, 'A');
+
+  const due = await dueGet({ env });
+  assert.deepEqual(await due.json(), { due: 0 });
+  const empty = await deployedPost({ request: new Request('https://hobiahq.com/api/admin/deployed', { method: 'POST' }), env });
+  assert.deepEqual(await empty.json(), { marked: 0 });
+  const withAsOf = await deployedPost({ request: req('deployed', { asOf: Date.now() }), env });
+  assert.deepEqual(await withAsOf.json(), { marked: 0 });
+  const bad = await deployedPost({ request: req('deployed', { asOf: 'yesterday' }), env });
+  assert.equal(bad.status, 400);
+});

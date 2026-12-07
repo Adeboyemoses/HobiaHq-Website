@@ -11,7 +11,7 @@ export class DocError extends Error { constructor(messages) { super(messages[0])
 const MAX_VERSIONS = 30;
 
 // Epoch milliseconds, strictly increasing per article so it can serve as the concurrency token.
-function nextStamp(prev) {
+export function nextStamp(prev) {
   const t = Date.now();
   return prev != null && !(t > prev) ? prev + 1 : t;
 }
@@ -34,9 +34,13 @@ export async function listArticles(env) {
   });
 }
 
+// A slug is taken while any article uses it as its working slug or holds it as its live (published or scheduled) slug.
+const SLUG_TAKEN = "SELECT 1 AS x FROM articles WHERE (slug = ?1 OR json_extract(live, '$.slug') = ?1) AND id != ?2";
+const slugTaken = (env, slug, exceptId = '') => env.DB.prepare(SLUG_TAKEN).bind(slug, String(exceptId)).first();
+
 async function uniqueSlug(env, base) {
   let slug = base, n = 2;
-  while (await env.DB.prepare('SELECT 1 AS x FROM articles WHERE slug = ?').bind(slug).first()) {
+  while (await slugTaken(env, slug)) {
     const suffix = `-${n++}`;
     slug = base.slice(0, 80 - suffix.length).replace(/-+$/, '') + suffix;
   }
@@ -67,15 +71,16 @@ export async function saveArticle(env, id, { doc, slug, expectedUpdatedAt, edito
   if (slugErr) throw new SlugError(slugErr);
   const problems = validateDoc(doc);
   if (problems.length) throw new DocError(problems);
-  if (slug !== row.slug && await env.DB.prepare('SELECT 1 AS x FROM articles WHERE slug = ? AND id != ?').bind(slug, String(id)).first())
-    throw new SlugError('Another article already uses that address.');
+  if (await slugTaken(env, slug, id)) throw new SlugError('Another article already uses that address.');
 
   const stamp = nextStamp(row.updated_at);
   const json = JSON.stringify(pickDoc(doc));
   const by = editor.email;
   // One batch (one transaction): the guarded update, the version for it, and the prune. A lost race writes nothing.
   const stmts = [
-    env.DB.prepare('UPDATE articles SET slug = ?, working = ?, updated_at = ?, updated_by = ? WHERE id = ? AND updated_at = ?')
+    // The NOT EXISTS closes the race where another article publishes under this slug between the check and the write.
+    env.DB.prepare(`UPDATE articles SET slug = ?1, working = ?2, updated_at = ?3, updated_by = ?4 WHERE id = ?5 AND updated_at = ?6
+      AND NOT EXISTS (SELECT 1 FROM articles WHERE json_extract(live, '$.slug') = ?1 AND id != ?5)`)
       .bind(slug, json, stamp, by, String(id), expectedUpdatedAt)
   ];
   if (makeVersion) stmts.push(
@@ -88,11 +93,14 @@ export async function saveArticle(env, id, { doc, slug, expectedUpdatedAt, edito
     if (/UNIQUE/i.test(String(e?.message))) throw new SlugError('Another article already uses that address.');
     throw e;
   }
-  if (!out[0].meta?.changes) throw new ConflictError();
+  if (!out[0].meta?.changes) {
+    if (await slugTaken(env, slug, id)) throw new SlugError('Another article already uses that address.');
+    throw new ConflictError();
+  }
   return getArticle(env, id);
 }
 
-const pruneStatement = (env, articleId) =>
+export const pruneStatement = (env, articleId) =>
   env.DB.prepare('DELETE FROM article_versions WHERE article_id = ?1 AND id NOT IN (SELECT id FROM article_versions WHERE article_id = ?1 ORDER BY id DESC LIMIT ?2)').bind(String(articleId), MAX_VERSIONS);
 
 // Only the known ArticleDoc fields are stored; anything else a client sends is dropped.
