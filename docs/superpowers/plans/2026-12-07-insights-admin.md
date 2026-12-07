@@ -191,7 +191,7 @@
 
 **Files:**
 - Create: `scripts/import-articles.mjs`, `tests/import.test.mjs`
-- Modify: `.github/workflows/deploy.yml` (build step env `BUILD_TOKEN`; after deploy a step `curl -X POST -H "Authorization: Bearer $BUILD_TOKEN" https://hobiahq.com/api/admin/deployed`; `cancel-in-progress: false`), `README.md` (replace admin and CMS sections; list every setting from Global Constraints and the cutover order)
+- Modify: `.github/workflows/deploy.yml` (build step env `BUILD_TOKEN`; after deploy a step that POSTs `{"asOf": <generated_at from the export the build used>}` (numeric epoch ms, unchanged) with `Authorization: Bearer $BUILD_TOKEN` and `Content-Type: application/json` to `https://hobiahq.com/api/admin/deployed` (a missing asOf is a 400; build.mjs must therefore save the export's `generated_at` to a file such as `dist/.export-generated-at` that is NOT deployed, or the workflow must keep the export JSON as a build artifact); `cancel-in-progress: false`), `README.md` (replace admin and CMS sections; list every setting from Global Constraints and the cutover order)
 - Delete: `public/admin/vendor/`, `public/admin/config.yml`, `public/admin/index.html`, `functions/api/auth.js`, `functions/api/callback.js`. **Keep `content/insights/` and `gray-matter`** until the user has run the production import; README lists their removal as a post-cutover step.
 
 **Interfaces:**
