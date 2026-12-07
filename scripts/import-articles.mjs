@@ -1,5 +1,6 @@
 // Imports the Markdown articles in content/insights/ into the admin database as DRAFT rows.
-// Safe to run again: existing slugs are left alone.
+// Safe to run again: an article already imported (same id, even if an editor changed its address since) or an
+// address already in use is left alone.
 //   node scripts/import-articles.mjs --local|--remote [--dir content/insights]
 //   node scripts/import-articles.mjs --print      (just print the SQL)
 import fs from 'fs';
@@ -49,12 +50,11 @@ export function readArticles(dir) {
   });
 }
 
-/** Idempotent SQL that inserts each article as a draft. */
+/** Idempotent SQL that inserts each article as a draft. OR IGNORE covers both the id and the slug constraints. */
 export function articlesToSql(dir) {
   return readArticles(dir).map(({ slug, id, doc, ts }) =>
-    `INSERT INTO articles (id, slug, status, working, live, publish_at, published_at, created_at, updated_at, updated_by) ` +
-    `VALUES (${q(id)}, ${q(slug)}, 'draft', ${q(JSON.stringify(doc))}, NULL, NULL, NULL, ${ts}, ${ts}, 'import') ` +
-    `ON CONFLICT(slug) DO NOTHING;`).join('\n') + '\n';
+    `INSERT OR IGNORE INTO articles (id, slug, status, working, live, publish_at, published_at, created_at, updated_at, updated_by) ` +
+    `VALUES (${q(id)}, ${q(slug)}, 'draft', ${q(JSON.stringify(doc))}, NULL, NULL, NULL, ${ts}, ${ts}, 'import');`).join('\n') + '\n';
 }
 
 function main(argv) {

@@ -68,3 +68,13 @@ test('the SQL for the real content folder executes cleanly', async () => {
   const n = await db.prepare('SELECT COUNT(*) AS n FROM articles').first('n');
   assert.ok(n >= 3);
 });
+
+test('M8: a re-run is idempotent even after an editor renamed an imported article', async () => {
+  const db = createD1();
+  const sql = articlesToSql(fixture());
+  await db.exec(sql);
+  await db.prepare("UPDATE articles SET slug = 'renamed-by-editor' WHERE slug = 'first-post'").run();
+  await db.exec(sql);
+  const { results } = await db.prepare('SELECT slug FROM articles ORDER BY slug').all();
+  assert.deepEqual(results.map((r) => r.slug), ['renamed-by-editor', 'second'], 'no duplicate and no error');
+});
