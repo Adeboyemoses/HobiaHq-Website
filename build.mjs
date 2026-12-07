@@ -7,6 +7,7 @@ import matter from 'gray-matter';
 import { SITE, shell, esc, abs, iso, fmtDate, rule, eyebrow, pageHead, cta, postCard, crumbsLd } from './src/site.mjs';
 import { pages } from './src/pages.mjs';
 import { renderBody, slugify, bodyStats } from './shared/render.mjs';
+import { articleMarkup } from './shared/article-view.mjs';
 
 const DRAFTS = process.argv.includes('--drafts');
 const OUT = 'dist';
@@ -37,7 +38,6 @@ const slugs = new Set(); for (const p of all) { if (slugs.has(p.slug)) throw new
 
 const postMd = p => `# ${p.title}\n\n> ${p.description}\n\nBy ${p.author} · ${fmtDate(p.date)} · ${abs(p.path)}\n\n${p.takeaways.length ? `## In short\n\n${p.takeaways.map(t => `- ${t}`).join('\n')}\n\n` : ''}${p.md}\n`;
 
-const share = p => { const u = encodeURIComponent(abs(p.path)), t = encodeURIComponent(p.title); return `<a href="https://www.linkedin.com/sharing/share-offsite/?url=${u}" rel="noopener">LinkedIn</a><a href="https://x.com/intent/post?url=${u}&amp;text=${t}" rel="noopener">X</a><a href="mailto:?subject=${t}&amp;body=${u}">Email</a>`; };
 const articlePage = (p, i, list) => {
   const newer = list[i - 1], older = list[i + 1];
   const personal = p.author !== 'Hobia' && p.author !== 'Hobia team';
@@ -49,15 +49,7 @@ const articlePage = (p, i, list) => {
       image: abs(`/assets/og/${p.slug}.png`), url: abs(p.path),
       author: personal ? { '@type': 'Person', name: p.author, worksFor: { '@id': abs('/#organization') } } : { '@id': abs('/#organization') },
       publisher: { '@id': abs('/#organization') } }],
-    body: `<article class="art">
-<header class="phead phead--art"><div class="wrap wrap--read"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a><span aria-hidden="true">/</span><a href="/insights/">Insights</a></nav>
-${p.draft ? '<p class="draft">Draft. Not published.</p>' : ''}${p.tags[0] ? eyebrow(esc(p.tags[0])) : ''}<h1>${esc(p.title)}</h1><p class="lead">${esc(p.description)}</p>
-<p class="meta"><span>${esc(p.author)}</span><time datetime="${iso(p.date)}">${fmtDate(p.date)}</time>${iso(p.updated) !== iso(p.date) ? `<span>Updated <time datetime="${iso(p.updated)}">${fmtDate(p.updated)}</time></span>` : ''}<span>${p.minutes} min read</span></p></div></header>
-<div class="wrap wrap--read prose">
-${p.takeaways.length ? `<aside class="short" aria-label="Summary"><h2>In short</h2><ul>${p.takeaways.map(t => `<li>${esc(t)}</li>`).join('')}</ul></aside>` : ''}
-${p.html}
-<footer class="art__foot">${p.tags.length ? `<p class="tags">${p.tags.map(t => `<span>${esc(t)}</span>`).join('')}</p>` : ''}<p class="share"><span>Share</span>${share(p)}<a href="/insights/${p.slug}.md">Read as Markdown</a></p></footer>
-</div></article>
+    body: `${articleMarkup({ ...p, body: p.md }, { slug: p.slug, updated: p.updated, draft: p.draft })}
 ${newer || older ? `<section class="sec sec--white"><div class="wrap">${rule}${eyebrow('Keep reading')}<div class="g3 posts">${[newer, older].filter(Boolean).map(postCard).join('')}</div></div></section>` : ''}
 ${cta('Want to talk about this?', 'Investors, partners and press can reach us directly.')}` };
 };
@@ -133,7 +125,9 @@ write('llms-full.txt', `# ${SITE.name}: full site text\n\n> ${SITE.description}\
 try {
   const { Resvg } = await import('@resvg/resvg-js');
   const ot = (await import('opentype.js')).default;
-  const f600 = ot.parse(fs.readFileSync('src/fonts/hanken-grotesk-latin-600-normal.woff').buffer), f400 = ot.parse(fs.readFileSync('src/fonts/hanken-grotesk-latin-400-normal.woff').buffer);
+  // A Buffer can sit inside a larger shared ArrayBuffer, so hand opentype.js an exact copy of the file bytes.
+  const font = f => { const b = fs.readFileSync(f); return ot.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
+  const f600 = font('src/fonts/hanken-grotesk-latin-600-normal.woff'), f400 = font('src/fonts/hanken-grotesk-latin-400-normal.woff');
   const logo = fs.readFileSync('public/assets/logo/hobia-wordmark-paper.svg', 'utf8'); const vb = logo.match(/viewBox="([^"]+)"/)[1]; const inner = logo.match(/<path[\s\S]*(?=<\/svg>)/)[0];
   // Glyph by glyph, with no font feature processing, so this works on any opentype.js version.
   const width = (f, s, size, track = 0) => [...s].reduce((w, ch) => w + f.charToGlyph(ch).advanceWidth * size / f.unitsPerEm + track * size, 0);

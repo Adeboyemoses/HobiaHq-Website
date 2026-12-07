@@ -1,0 +1,65 @@
+// Pure article rules: no D1, no Node APIs, so the admin bundle can import this too.
+
+export const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+export const LIMITS = { title: 200, description: 400, tags: 10, tag: 40, takeaways: 6, takeaway: 300, body: 200000, slug: 80 };
+
+/** Error message, or null when the slug is fine. */
+export function validateSlug(slug) {
+  if (typeof slug !== 'string' || !slug) return 'Enter an address for the article.';
+  if (slug.length > LIMITS.slug) return `Keep the address under ${LIMITS.slug + 1} characters.`;
+  if (!SLUG_RE.test(slug)) return 'Use lowercase letters, numbers and single hyphens only.';
+  if (slug === 'feed') return 'That address is reserved.';
+  return null;
+}
+
+const isStr = (v) => typeof v === 'string';
+const isDate = (v) => isStr(v) && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v + 'T00:00:00Z')) &&
+  new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
+
+/** Shape and length check for an ArticleDoc. Returns a list of messages (empty when valid). */
+export function validateDoc(doc) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return ['The article is missing.'];
+  const m = [];
+  const str = (k, max) => {
+    if (!isStr(doc[k])) m.push(`${k} must be text.`);
+    else if (doc[k].length > max) m.push(`${k} must be ${max} characters or fewer.`);
+  };
+  str('title', LIMITS.title); str('description', LIMITS.description); str('author', LIMITS.title); str('body', LIMITS.body);
+  if (!isDate(doc.date)) m.push('date must look like YYYY-MM-DD.');
+  const list = (k, maxItems, maxLen) => {
+    if (!Array.isArray(doc[k])) return m.push(`${k} must be a list.`);
+    if (doc[k].length > maxItems) m.push(`${k} can have at most ${maxItems} items.`);
+    if (doc[k].some((t) => !isStr(t) || t.length > maxLen)) m.push(`Each item in ${k} must be text of ${maxLen} characters or fewer.`);
+  };
+  list('tags', LIMITS.tags, LIMITS.tag); list('takeaways', LIMITS.takeaways, LIMITS.takeaway);
+  if (doc.cover !== null) {
+    const c = doc.cover;
+    const ok = c && typeof c === 'object' && !Array.isArray(c) && isStr(c.key) && c.key && c.key.length <= 300 && isStr(c.alt) && c.alt.length <= 300 &&
+      Number.isFinite(c.width) && Number.isFinite(c.height);
+    if (!ok) m.push('cover must be empty or have key, alt, width and height.');
+  }
+  if (doc.canonical !== null) {
+    let ok = false;
+    if (isStr(doc.canonical) && doc.canonical.length <= 2000) { try { ok = new URL(doc.canonical).protocol === 'https:'; } catch { ok = false; } }
+    if (!ok) m.push('canonical must be an https address or empty.');
+  }
+  if (typeof doc.noindex !== 'boolean') m.push('noindex must be true or false.');
+  return m;
+}
+
+/** Pre-publish checks. Blocking items stop a publish; warnings are advice. */
+export function checklist(doc) {
+  const blocking = [], warnings = [];
+  const body = String(doc?.body ?? '');
+  if (!doc?.cover) blocking.push('Add a cover image.');
+  else if (!String(doc.cover.alt ?? '').trim()) blocking.push('Add a description (alt text) for the cover image.');
+  for (const m of body.matchAll(/!\[([^\]]*)\]\(/g)) {
+    if (!m[1].trim()) { blocking.push('An image in the article has no description (alt text).'); break; }
+  }
+  const len = String(doc?.description ?? '').trim().length;
+  if (len < 120 || len > 160) warnings.push('The summary works best at 120 to 160 characters.');
+  if (String(doc?.title ?? '').length > 70) warnings.push('The title is over 70 characters and may be cut off in search results.');
+  if (!doc?.tags?.length) warnings.push('Add at least one topic.');
+  if (!doc?.takeaways?.length) warnings.push('Add some "In short" points.');
+  return { blocking, warnings };
+}
