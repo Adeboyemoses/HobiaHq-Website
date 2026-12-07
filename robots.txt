@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://hobiahq.com/sitemap.xml

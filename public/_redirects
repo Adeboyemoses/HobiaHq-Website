@@ -1,0 +1,12 @@
+# Cloudflare Pages redirects
+https://www.hobiahq.com/*  https://hobiahq.com/:splat  301
+/home          /                    301
+/index.html    /                    301
+/blog          /insights/           301
+/blog/*        /insights/:splat     301
+/news          /insights/           301
+/feed          /insights/feed.xml   301
+/rss           /insights/feed.xml   301
+/products      /companies/          301
+/phaneum       /companies/          301
+/investors     /contact/            302

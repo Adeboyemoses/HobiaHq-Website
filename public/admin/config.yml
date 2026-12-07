@@ -1,0 +1,51 @@
+# Hobia admin (Decap CMS). Anyone who can sign in to GitHub AND has write access to the repo below can publish.
+backend:
+  name: github
+  repo: Adeboyemoses/HobiaHq-Website
+  branch: main
+  base_url: https://hobiahq.com
+  auth_endpoint: /api/auth
+  commit_messages:
+    create: 'Insights: add "{{slug}}"'
+    update: 'Insights: update "{{slug}}"'
+    delete: 'Insights: remove "{{slug}}"'
+    uploadMedia: 'Insights: upload "{{path}}"'
+    deleteMedia: 'Insights: delete "{{path}}"'
+
+site_url: https://hobiahq.com
+display_url: https://hobiahq.com
+logo_url: /assets/logo/hobia-wordmark-ink.svg
+
+media_folder: public/assets/uploads
+public_folder: /assets/uploads
+
+slug:
+  encoding: ascii
+  clean_accents: true
+  sanitize_replacement: "-"
+
+collections:
+  - name: insights
+    label: Insights
+    label_singular: Article
+    description: Articles on hobiahq.com/insights. An article stays hidden while Draft is on.
+    folder: content/insights
+    create: true
+    slug: "{{slug}}"
+    extension: md
+    format: frontmatter
+    summary: "{{title}}"
+    sortable_fields: [date, title]
+    view_filters:
+      - { label: Drafts, field: draft, pattern: true }
+      - { label: Published, field: draft, pattern: false }
+    fields:
+      - { label: Title, name: title, widget: string, hint: "Sentence case. Say what the reader will learn. Under 70 characters shows in full in search results." }
+      - { label: Summary, name: description, widget: text, hint: "One or two plain sentences, about 120 to 160 characters. Shown in search results, on the Insights page and when the article is shared." }
+      - { label: Published date, name: date, widget: datetime, format: "YYYY-MM-DD", date_format: "YYYY-MM-DD", time_format: false }
+      - { label: Last updated, name: updated, widget: datetime, format: "YYYY-MM-DD", date_format: "YYYY-MM-DD", time_format: false, required: false, default: "", hint: "Fill this in only when you make a real change to a published article." }
+      - { label: Author, name: author, widget: string, default: Hobia, hint: "A person's full name, or Hobia." }
+      - { label: Topics, name: tags, widget: list, required: false, hint: "One to three, separated by commas. The first one shows above the title." }
+      - { label: In short, name: takeaways, widget: list, required: false, field: { label: Point, name: point, widget: string }, hint: "Two or three one-sentence points. They appear in a box at the top and help search engines and AI assistants quote the article correctly." }
+      - { label: Draft, name: draft, widget: boolean, default: true, hint: "On: the article is saved but not on the website. Turn it off and save to publish." }
+      - { label: Body, name: body, widget: markdown, hint: "Short sentences. Use Heading 2 for sections. No em dashes." }

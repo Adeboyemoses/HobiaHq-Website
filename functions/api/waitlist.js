@@ -1,7 +1,11 @@
 /**
  * Cloudflare Pages Function - /api/waitlist
  *
- * POST  { email, role, source }   join the waitlist
+ * Handles every form on hobiahq.com (contact and careers). The address
+ * and the bindings are unchanged from the 2026 waitlist, so nothing in
+ * the Cloudflare dashboard needs to be set up again.
+ *
+ * POST  { email, role, name, message, source }   send a message
  * GET   ?check=1                  binding health check (booleans only)
  *
  * Bindings (Pages > Settings > Functions). All optional; the visitor
@@ -29,12 +33,15 @@ const JSON_HEADERS = {
 };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const ROLES = ['operator', 'partner', 'investor', 'engineer'];
+const ROLES = ['investor', 'partner', 'press', 'careers', 'operator', 'engineer', 'other'];
 const ROLE_LABEL = {
-  operator: 'Business operator',
+  investor: 'Investor or funder',
   partner: 'Partner',
-  investor: 'Investor',
-  engineer: 'Engineer'
+  press: 'Press',
+  careers: 'Wants to work at Hobia',
+  operator: 'Business owner',
+  engineer: 'Engineer',
+  other: 'Other'
 };
 
 /* ------------------------------------------------------------------ */
@@ -73,7 +80,15 @@ export async function onRequestPost(context) {
 
 
   const email = String(body.email || '').trim().toLowerCase().slice(0, 254);
-  const role = ROLES.includes(body.role) ? body.role : 'operator';
+  const role = ROLES.includes(body.role) ? body.role : 'other';
+  const name = String(body.name || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 120);
+  const message = String(body.message || '').trim().slice(0, 4000);
+
+  // ── Link stuffing ──────────────────────────────────────────
+  // Real enquiries rarely carry more than a link or two. Answer 200 and drop it.
+  if ((message.match(/https?:\/\//gi) || []).length > 2 || /https?:\/\//i.test(name)) {
+    return json({ ok: true, queued: true });
+  }
 
   if (!EMAIL.test(email)) {
     return json({ ok: false, error: 'invalid_email' }, 400);
@@ -117,8 +132,9 @@ export async function onRequestPost(context) {
     }
   }
 
-  // ── Already on the list? Say yes, send nothing twice ───────
-  if (env.WAITLIST_KV) {
+  // ── Same address, no message, already seen? Say yes, send nothing twice ──
+  // A written message always goes through, so a second enquiry is never lost.
+  if (env.WAITLIST_KV && !message) {
     try {
       const dupeKey = `seen:${email}`;
       if (await env.WAITLIST_KV.get(dupeKey)) {
@@ -132,7 +148,9 @@ export async function onRequestPost(context) {
 
   const record = {
     email,
+    name,
     role,
+    message,
     source: String(body.source || 'hobiahq.com').slice(0, 64),
     country: request.headers.get('cf-ipcountry') || null,
     ts: new Date().toISOString()
@@ -173,7 +191,7 @@ async function postWebhook(env, record) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      text: `New HobiaHQ access request: ${record.email} (${record.role})`,
+      text: `New message on hobiahq.com: ${record.email} (${record.role})`,
       record
     })
   });
@@ -184,37 +202,40 @@ async function sendInternalAlert(env, record) {
 
   const label = ROLE_LABEL[record.role] || record.role;
   const rows = [
+    ['Name', record.name || 'not given'],
     ['Email', record.email],
-    ['Role', label],
+    ['Writing as', label],
     ['Country', record.country || 'unknown'],
     ['Source', record.source],
     ['Time (UTC)', record.ts]
   ];
 
   const html = shell(
-    'New waitlist signup',
-    `<p style="margin:0 0 20px;font-size:15px;color:#3d4d55">
-       Someone just requested access on hobiahq.com.
+    'New message from the website',
+    `<p style="margin:0 0 20px;font-size:15px;color:#4F6065">
+       Someone wrote to Hobia through hobiahq.com.
      </p>
+     ${record.message ? `<p style="margin:0 0 22px;padding:14px 16px;background:#F3F6F5;border-left:3px solid #0B6E55;font-size:15px;line-height:1.55;color:#04151D;white-space:pre-wrap">${esc(record.message)}</p>` : ''}
      <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:14px">
        ${rows.map(([k, v]) => `
        <tr>
-         <td style="padding:9px 0;color:#7b8c95;width:110px;border-bottom:1px solid #eef1f0">${esc(k)}</td>
+         <td style="padding:9px 0;color:#4F6065;width:110px;border-bottom:1px solid #eef1f0">${esc(k)}</td>
          <td style="padding:9px 0;color:#04151D;font-weight:600;border-bottom:1px solid #eef1f0">${esc(v)}</td>
        </tr>`).join('')}
      </table>
-     <p style="margin:24px 0 0;font-size:13px;color:#7b8c95">
+     <p style="margin:24px 0 0;font-size:13px;color:#4F6065">
        Reply straight to this message to reach them.
      </p>`
   );
 
   await zepto(env, {
     to: env.MAIL_TO,
-    subject: `Waitlist: ${record.email} (${label})`,
+    subject: `Website: ${record.name || record.email} (${label})`,
     html,
     text:
-      `New waitlist signup on hobiahq.com\n\n` +
-      rows.map(([k, v]) => `${k}: ${v}`).join('\n'),
+      `New message on hobiahq.com\n\n` +
+      rows.map(([k, v]) => `${k}: ${v}`).join('\n') +
+      (record.message ? `\n\nMessage:\n${record.message}` : ''),
     replyTo: record.email
   });
 }
@@ -224,38 +245,34 @@ async function sendConfirmation(env, record) {
   if (String(env.MAIL_CONFIRM || '').toLowerCase() === 'off') return;
 
   const html = shell(
-    'You are on the list',
-    `<p style="margin:0 0 18px;font-size:15px;color:#3d4d55">
-       Thanks for requesting access to Hobia.
+    'Thank you for writing to Hobia',
+    `<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#04151D">
+       Thanks for getting in touch. Your message is with us.
      </p>
-     <p style="margin:0 0 18px;font-size:15px;color:#3d4d55">
-       We build the software African businesses run on, and the payment
-       infrastructure that connects them to their money. Phaneum covers retail
-       and hospitality. MaidTrack covers home services. Both are built for the
-       conditions you actually trade in, starting with the till that keeps
-       working when the network does not.
+     <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#04151D">
+       We read every message ourselves. Someone from our team will reply,
+       usually within a couple of working days.
      </p>
-     <p style="margin:0 0 18px;font-size:15px;color:#3d4d55">
-       We read every request. Someone from our team will come back to you with
-       the right next step, usually within a couple of working days.
+     <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#04151D">
+       If you run a shop or a restaurant, our product Phaneum has its own
+       team and its own site: <a href="https://phaneum.com/" style="color:#0B6E55">phaneum.com</a>.
      </p>
-     <p style="margin:0;font-size:15px;color:#3d4d55">
-       Earl and the Hobia team
+     <p style="margin:0;font-size:15px;line-height:1.6;color:#04151D">
+       The Hobia team
      </p>`
   );
 
   await zepto(env, {
     to: record.email,
-    subject: 'You are on the Hobia list',
+    subject: 'Thank you for writing to Hobia',
     html,
     text:
-      'Thanks for requesting access to Hobia.\n\n' +
-      'We build the software African businesses run on, and the payment ' +
-      'infrastructure that connects them to their money. Phaneum covers retail ' +
-      'and hospitality. MaidTrack covers home services.\n\n' +
-      'We read every request and will come back to you with the right next step, ' +
+      'Thanks for getting in touch. Your message is with us.\n\n' +
+      'We read every message ourselves. Someone from our team will reply, ' +
       'usually within a couple of working days.\n\n' +
-      'Earl and the Hobia team\nhobiahq.com'
+      'If you run a shop or a restaurant, our product Phaneum has its own team ' +
+      'and its own site: https://phaneum.com/\n\n' +
+      'The Hobia team\nhobiahq.com'
   });
 }
 
@@ -275,7 +292,7 @@ async function zepto(env, { to, subject, html, text, replyTo }) {
   const payload = {
     from: {
       address: env.MAIL_FROM,
-      name: env.MAIL_FROM_NAME || 'Hobia Technologies'
+      name: env.MAIL_FROM_NAME || 'Hobia'
     },
     to: [{ email_address: { address: to } }],
     subject,
@@ -304,19 +321,19 @@ async function zepto(env, { to, subject, html, text, replyTo }) {
 
 /* Shared email chrome. Table based, inline styles, no external assets. */
 function shell(heading, inner) {
-  return `<!doctype html><html><body style="margin:0;padding:0;background:#f4f7f6">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f7f6;padding:32px 16px">
+  return `<!doctype html><html><body style="margin:0;padding:0;background:#F3F6F5">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F3F6F5;padding:32px 16px">
 <tr><td align="center">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e4eae8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:4px;overflow:hidden;border:1px solid #D3DCDA;font-family:Arial,Helvetica,sans-serif">
     <tr><td style="background:#04151D;padding:22px 28px">
-      <span style="color:#EAF4F0;font-size:17px;font-weight:700;letter-spacing:-.02em">Hobia<span style="color:#00D68F">HQ</span></span>
+      <span style="color:#F3F6F5;font-size:19px;font-weight:700;letter-spacing:-.03em">Hobia</span>
     </td></tr>
     <tr><td style="padding:30px 28px">
       <h1 style="margin:0 0 18px;font-size:21px;line-height:1.25;color:#04151D;letter-spacing:-.02em">${esc(heading)}</h1>
       ${inner}
     </td></tr>
-    <tr><td style="padding:18px 28px;border-top:1px solid #eef1f0;font-size:12px;color:#8b9aa1">
-      Hobia Technologies Ltd &middot; Built in Nigeria, for Africa &middot; hobiahq.com
+    <tr><td style="padding:18px 28px;border-top:1px solid #eef1f0;font-size:12px;color:#4F6065">
+      Hobia Technologies Ltd. &middot; RC 1979341 &middot; Software for African commerce &middot; hobiahq.com
     </td></tr>
   </table>
 </td></tr></table></body></html>`;
