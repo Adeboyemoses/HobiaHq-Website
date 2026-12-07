@@ -3,10 +3,10 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { marked } from 'marked';
 import matter from 'gray-matter';
 import { SITE, shell, esc, abs, iso, fmtDate, rule, eyebrow, pageHead, cta, postCard, crumbsLd } from './src/site.mjs';
 import { pages } from './src/pages.mjs';
+import { renderBody, slugify, bodyStats } from './shared/render.mjs';
 
 const DRAFTS = process.argv.includes('--drafts');
 const OUT = 'dist';
@@ -22,20 +22,13 @@ const assets = { css: `styles.${hash(css)}.css`, js: `app.${hash(js)}.js` };
 write(`assets/${assets.css}`, css); write(`assets/${assets.js}`, js);
 
 // ── articles ─────────────────────────────────────────────────────────────
-const slugify = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-const renderer = new marked.Renderer();
-renderer.heading = function ({ tokens, depth }) { const text = this.parser.parseInline(tokens); return `<h${depth} id="${slugify(text.replace(/<[^>]+>/g, ''))}">${text}</h${depth}>\n`; };
-renderer.link = function ({ href, title, tokens }) { const text = this.parser.parseInline(tokens); const ext = /^https?:\/\//.test(href) && !href.startsWith(SITE.url); return `<a href="${esc(href)}"${title ? ` title="${esc(title)}"` : ''}${ext ? ' rel="noopener"' : ''}>${text}</a>`; };
-renderer.image = function ({ href, title, text }) { return `<figure><img src="${esc(href)}" alt="${esc(text)}" loading="lazy" decoding="async">${title ? `<figcaption>${esc(title)}</figcaption>` : ''}</figure>`; };
-marked.use({ renderer, gfm: true });
-
 const dir = 'content/insights';
 const all = fs.readdirSync(dir).filter(f => f.endsWith('.md')).map(f => {
   const { data, content } = matter(fs.readFileSync(path.join(dir, f), 'utf8'));
   const slug = slugify(f.replace(/\.md$/, '').replace(/^\d{4}-\d{2}-\d{2}-/, ''));
   for (const k of ['title', 'description', 'date']) if (!data[k]) throw new Error(`${f}: missing "${k}" in the front matter`);
-  const words = content.split(/\s+/).filter(Boolean).length;
-  return { ...data, slug, path: `/insights/${slug}/`, md: content.trim(), html: marked.parse(content), words, minutes: Math.max(1, Math.round(words / 220)),
+  const { words, minutes } = bodyStats(content);
+  return { ...data, slug, path: `/insights/${slug}/`, md: content.trim(), html: renderBody(content), words, minutes,
     author: data.author || 'Hobia', tags: data.tags || [], takeaways: data.takeaways || [], updated: data.updated || data.date, draft: Boolean(data.draft) };
 }).sort((a, b) => new Date(b.date) - new Date(a.date));
 const posts = all.filter(p => !p.draft);            // what the public site and every index lists

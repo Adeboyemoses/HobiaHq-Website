@@ -1,5 +1,7 @@
 // Site-wide settings and the shared page shell. Edit SITE to change facts that appear on every page.
 import fs from 'fs';
+import { esc, iso, fmtDate } from '../shared/format.mjs';
+export { esc, iso, fmtDate };
 
 export const SITE = {
   url: 'https://hobiahq.com',
@@ -27,15 +29,12 @@ export const NAV = [
   ['Companies', '/companies/'], ['About', '/about/'], ['Insights', '/insights/'], ['Careers', '/careers/'],
 ];
 
-export const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 export const abs = p => SITE.url + p;
 const svgInline = (file, cls) => fs.readFileSync(`public/assets/logo/${file}`, 'utf8')
   .replace(/<\?xml[^>]*>\s*/, '').replace(/ width="[^"]*" height="[^"]*"/, '').replace(/ role="img"/, '')
   .replace(/<title>.*?<\/title>/, '').replace(/fill="#[0-9A-Fa-f]{6}"/g, 'fill="currentColor"').replace('<svg ', `<svg class="${cls}" aria-hidden="true" focusable="false" `);
 export const LOGO = svgInline('hobia-wordmark-ink.svg', 'logo');
 export const ENDORSE = svgInline('a-hobia-company-ink.svg', 'endorse');
-export const fmtDate = d => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-export const iso = d => new Date(d).toISOString();
 
 // ── structured data ──────────────────────────────────────────────────────
 export const orgLd = () => ({
