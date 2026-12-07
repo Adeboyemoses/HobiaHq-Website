@@ -27,6 +27,9 @@
  *                      email to the person signing up.
  */
 
+import { sendMail, mailReady, emailShell, esc } from '../../shared/mail.js';
+import { verifyTurnstile, TURNSTILE_STATUS } from '../../shared/turnstile.js';
+
 const JSON_HEADERS = {
   'Content-Type': 'application/json',
   'Cache-Control': 'no-store'
@@ -95,29 +98,14 @@ export async function onRequestPost(context) {
   }
 
   // ── Turnstile, when configured ─────────────────────────────
-  if (env.TURNSTILE_SECRET) {
-    const token = String(body['cf-turnstile-response'] || '');
-    if (!token) return json({ ok: false, error: 'challenge_required' }, 400);
-    const form = new FormData();
-    form.append('secret', env.TURNSTILE_SECRET);
-    form.append('response', token);
-    const cfip = request.headers.get('cf-connecting-ip');
-    if (cfip) form.append('remoteip', cfip);
-    let outcome = { success: false };
-    try {
-      const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',
-        { method: 'POST', body: form });
-      outcome = await res.json();
-    } catch (err) {
-      // Fail closed. Letting everything through whenever Cloudflare is unreachable would
-      // let a bot turn that outage into an open door.
-      console.error('turnstile unreachable', err);
-      return json({ ok: false, error: 'challenge_unavailable' }, 503);
-    }
-    if (!outcome.success) {
-      console.warn('turnstile rejected', outcome['error-codes']);
-      return json({ ok: false, error: 'challenge_failed' }, 403);
-    }
+  // Fails closed: challenge_unavailable (503) when Cloudflare cannot be reached.
+  const challenge = await verifyTurnstile(
+    env,
+    body['cf-turnstile-response'],
+    request.headers.get('cf-connecting-ip')
+  );
+  if (!challenge.ok) {
+    return json({ ok: false, error: challenge.error }, TURNSTILE_STATUS[challenge.error]);
   }
 
   // ── Rate limit, per IP per hour ────────────────────────────
@@ -212,7 +200,7 @@ async function sendInternalAlert(env, record) {
     ['Time (UTC)', record.ts]
   ];
 
-  const html = shell(
+  const html = emailShell(
     'New message from the website',
     `<p style="margin:0 0 20px;font-size:15px;color:#4F6065">
        Someone wrote to Hobia through hobiahq.com.
@@ -230,7 +218,7 @@ async function sendInternalAlert(env, record) {
      </p>`
   );
 
-  await zepto(env, {
+  await sendMail(env, {
     to: env.MAIL_TO,
     subject: `Website: ${record.name || record.email} (${label})`,
     html,
@@ -246,7 +234,7 @@ async function sendConfirmation(env, record) {
   if (!mailReady(env)) return;
   if (String(env.MAIL_CONFIRM || '').toLowerCase() === 'off') return;
 
-  const html = shell(
+  const html = emailShell(
     'Thank you for writing to Hobia',
     `<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#04151D">
        Thanks for getting in touch. Your message is with us.
@@ -264,7 +252,7 @@ async function sendConfirmation(env, record) {
      </p>`
   );
 
-  await zepto(env, {
+  await sendMail(env, {
     to: record.email,
     subject: 'Thank you for writing to Hobia',
     html,
@@ -276,75 +264,6 @@ async function sendConfirmation(env, record) {
       'and its own site: https://phaneum.com/\n\n' +
       'The Hobia team\nhobiahq.com'
   });
-}
-
-/* ------------------------------------------------------------------ */
-/* ZeptoMail transport                                                 */
-/* ------------------------------------------------------------------ */
-
-function mailReady(env) {
-  return Boolean(env.ZEPTO_TOKEN && env.MAIL_FROM);
-}
-
-async function zepto(env, { to, subject, html, text, replyTo }) {
-  const host = env.ZEPTO_HOST || 'api.zeptomail.com';
-  const raw = String(env.ZEPTO_TOKEN).trim();
-  const auth = raw.startsWith('Zoho-enczapikey') ? raw : `Zoho-enczapikey ${raw}`;
-
-  const payload = {
-    from: {
-      address: env.MAIL_FROM,
-      name: env.MAIL_FROM_NAME || 'Hobia'
-    },
-    to: [{ email_address: { address: to } }],
-    subject,
-    htmlbody: html,
-    textbody: text
-  };
-
-  if (replyTo) payload.reply_to = [{ address: replyTo }];
-
-  const res = await fetch(`https://${host}/v1.1/email`, {
-    method: 'POST',
-    headers: {
-      Authorization: auth,
-      'Content-Type': 'application/json',
-      Accept: 'application/json'
-    },
-    body: JSON.stringify(payload)
-  });
-
-  if (!res.ok) {
-    // Surfaces in `wrangler pages deployment tail`.
-    console.error('zeptomail', res.status, await res.text().catch(() => ''));
-  }
-  return res.ok;
-}
-
-/* Shared email chrome. Table based, inline styles, no external assets. */
-function shell(heading, inner) {
-  return `<!doctype html><html><body style="margin:0;padding:0;background:#F3F6F5">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F3F6F5;padding:32px 16px">
-<tr><td align="center">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:4px;overflow:hidden;border:1px solid #D3DCDA;font-family:Arial,Helvetica,sans-serif">
-    <tr><td style="background:#04151D;padding:22px 28px">
-      <span style="color:#F3F6F5;font-size:19px;font-weight:700;letter-spacing:-.03em">Hobia</span>
-    </td></tr>
-    <tr><td style="padding:30px 28px">
-      <h1 style="margin:0 0 18px;font-size:21px;line-height:1.25;color:#04151D;letter-spacing:-.02em">${esc(heading)}</h1>
-      ${inner}
-    </td></tr>
-    <tr><td style="padding:18px 28px;border-top:1px solid #eef1f0;font-size:12px;color:#4F6065">
-      Hobia Technologies Ltd. &middot; RC 1979341 &middot; Software for African commerce &middot; hobiahq.com
-    </td></tr>
-  </table>
-</td></tr></table></body></html>`;
-}
-
-function esc(s) {
-  return String(s).replace(/[&<>"']/g, (c) => (
-    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-  ));
 }
 
 /* ------------------------------------------------------------------ */
