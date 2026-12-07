@@ -11,7 +11,7 @@ import { openModal } from './dialog.js';
 
 const STEP = 20;
 
-export function openCropDialog(file, { upload, returnFocus }) {
+export function openCropDialog(file, { upload, returnFocus, closeHook }) {
   return new Promise((resolve) => {
     let result = null;
     let modal = null;
@@ -21,7 +21,7 @@ export function openCropDialog(file, { upload, returnFocus }) {
     const status = h('p', { class: 'status', role: 'status', 'aria-live': 'polite' }, 'Loading the photo.');
     const warn = h('p', { class: 'hint status--warn', hidden: true }, 'This photo is small; a larger one will look sharper.');
     const frame = h('canvas', {
-      class: 'crop__frame', width: String(COVER_SIZE.w), height: String(COVER_SIZE.h), tabindex: '0', role: 'img',
+      class: 'crop__frame', width: String(COVER_SIZE.w), height: String(COVER_SIZE.h), tabindex: '0', role: 'application', 'aria-describedby': 'crop-keys',
       'aria-label': 'Cover photo position. Drag the photo, or use the arrow keys, to choose what shows.'
     });
     const useBtn = h('button', { class: 'btn btn--green', type: 'button', disabled: true }, 'Use this photo');
@@ -31,7 +31,12 @@ export function openCropDialog(file, { upload, returnFocus }) {
     let geo = null;
     let offset = { x: 0, y: 0 };
     const paint = () => drawCover(source, offset, frame);
-    const move = (dx, dy) => { offset = moveOffset(offset, dx, dy, geo, COVER_SIZE.w, COVER_SIZE.h); paint(); };
+    const move = (dx, dy) => {
+      offset = moveOffset(offset, dx, dy, geo, COVER_SIZE.w, COVER_SIZE.h);
+      paint();
+      const c = centerOffset(geo);
+      status.textContent = `Photo moved ${Math.round(offset.x - c.x)} across, ${Math.round(offset.y - c.y)} down from the centre.`;
+    };
 
     // Dragging: pointer movement in screen pixels is scaled up to frame pixels.
     let drag = null;
@@ -90,7 +95,10 @@ export function openCropDialog(file, { upload, returnFocus }) {
       warn, status,
       h('div', { class: 'actions' }, useBtn, resetBtn, cancelBtn));
 
+    const hint = h('p', { id: 'crop-keys', class: 'hint' }, 'Arrow keys move the photo. Hold Shift to move faster.');
+    content.append(hint);
     modal = openModal({ title: 'Position the cover photo', content, wide: true, returnFocus, onClose: () => resolve(result) });
+    closeHook?.(() => finish(null));
 
     loadSource(file).then((s) => {
       if (modal.closed) return;

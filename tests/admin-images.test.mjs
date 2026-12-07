@@ -53,13 +53,24 @@ test('mediaPath: /media/<key>?w=&h= and the editor image rule accepts it', () =>
   assert.throws(() => mediaPath(KEY, 20000, 5), /size/);
 });
 
-test('coverValue: nothing is written until the alt text is filled in', () => {
+test('coverValue: no photo gives null; alt is trimmed', () => {
   const pending = { key: KEY, width: 1200, height: 630 };
   assert.equal(coverValue(null, 'A cat'), null);
-  assert.equal(coverValue(pending, ''), null);
-  assert.equal(coverValue(pending, '   '), null);
   const c = coverValue(pending, '  A cat on a sofa  ');
   assert.deepEqual(c, { key: KEY, alt: 'A cat on a sofa', width: 1200, height: 630 });
   const doc = { title: 't', description: 'd', date: '2026-01-01', author: 'a', tags: [], takeaways: [], body: '', cover: c, canonical: null, noindex: false };
   assert.deepEqual(validateDoc(doc), []);
+});
+
+test('coverValue: blank alt on a pending cover keeps the cover with alt "" and the doc is valid', () => {
+  const c = coverValue({ key: KEY, width: 1200, height: 630 }, '  ');
+  assert.deepEqual(c, { key: KEY, alt: '', width: 1200, height: 630 });
+  const doc = { title: 't', description: 'd', date: '2026-01-01', author: 'a', tags: [], takeaways: [], body: '', cover: c, canonical: null, noindex: false };
+  assert.deepEqual(validateDoc(doc), []);
+});
+
+test('escapeMarkdownTitle: backslash is escaped before the quote', async () => {
+  const { escapeMarkdownTitle } = await import('../admin-src/lib/markdown.js');
+  assert.equal(escapeMarkdownTitle('say "hi"'), 'say \\"hi\\"');
+  assert.equal(escapeMarkdownTitle('ends with \\'), 'ends with \\\\');
 });

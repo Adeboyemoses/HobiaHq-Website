@@ -13,7 +13,7 @@ import Link from '@tiptap/extension-link';
 import Image from '@tiptap/extension-image';
 import { Markdown } from 'tiptap-markdown';
 import { isAllowedHref, isMediaSrc } from '../lib/links.js';
-import { escapeHtmlInMarkdown } from '../lib/markdown.js';
+import { escapeHtmlInMarkdown, escapeMarkdownTitle } from '../lib/markdown.js';
 
 /*
  * The text node, with its own Markdown serializer. tiptap-markdown's default turns every < and > into
@@ -48,7 +48,7 @@ const SafeImage = Image.extend({
         // A block image is its own paragraph in Markdown: ![alt](src "caption"), then a blank line.
         serialize(state, node) {
           const { src, alt, title } = node.attrs;
-          state.write(`![${state.esc(alt || '')}](${String(src).replace(/[()]/g, '\\$&')}${title ? ` "${String(title).replace(/"/g, '\\"')}"` : ''})`);
+          state.write(`![${state.esc(alt || '')}](${String(src).replace(/[()]/g, '\\$&')}${title ? ` "${escapeMarkdownTitle(title)}"` : ''})`);
           state.closeBlock(node);
         },
         parse: {}

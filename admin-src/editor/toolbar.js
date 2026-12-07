@@ -9,7 +9,7 @@ import { rovingIndex } from '../lib/roving.js';
 import { errorMessage } from '../lib/errors.js';
 import { isAcceptedType, mediaPath, TYPE_MESSAGE } from '../lib/imagemath.js';
 import { processImageWithSize, ImageError } from './images.js';
-import { openModal } from './dialog.js';
+import { openModal, LOCKED_MESSAGE } from './dialog.js';
 
 const ITEMS = [
   { id: 'h2', text: 'H2', label: 'Heading 2', run: (c) => c.toggleHeading({ level: 2 }), active: (e) => e.isActive('heading', { level: 2 }) },
@@ -79,6 +79,7 @@ export function createToolbar({ getEditor, surfaceId, upload }) {
   }
 
   /* Insert a picture: choose a photo, describe it (required), add a caption (optional). Nothing is inserted until the upload succeeds. */
+  let closeImage = null;
   function openImageDialog() {
     const ed = getEditor();
     const file = h('input', { id: 'img-file', type: 'file', accept: 'image/jpeg,image/png,image/webp', 'aria-describedby': 'img-file-help' });
@@ -92,6 +93,8 @@ export function createToolbar({ getEditor, surfaceId, upload }) {
     let busy = false;
 
     cancel.addEventListener('click', () => modal.close());
+    closeImage = () => modal?.close();
+    for (const input of [alt, caption]) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); insert.click(); } });
     insert.addEventListener('click', async () => {
       if (busy) return;
       const photo = file.files[0];
@@ -106,6 +109,7 @@ export function createToolbar({ getEditor, surfaceId, upload }) {
         const { blob, width, height } = await processImageWithSize(photo);
         const res = await upload(blob);
         if (modal.closed) return;
+        if (!ed.isEditable) { busy = false; insert.disabled = false; fail(LOCKED_MESSAGE); return; }
         const src = mediaPath(res.key, width, height);
         const title = caption.value.trim();
         modal.close();
@@ -177,7 +181,7 @@ export function createToolbar({ getEditor, surfaceId, upload }) {
 
   function setDisabled(flag) {
     buttons.forEach((b) => { b.disabled = flag; });
-    if (flag) linkForm.hidden = true;
+    if (flag) { linkForm.hidden = true; closeImage?.(); }
   }
 
   return { element: h('div', { class: 'toolbar-wrap' }, bar, linkForm), update, onEditorKey, setDisabled };

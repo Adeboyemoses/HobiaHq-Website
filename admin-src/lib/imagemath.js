@@ -46,9 +46,8 @@ export function mediaPath(key, width, height) {
   return `/media/${key}?w=${width}&h=${height}`;
 }
 
-/** The cover as stored in the article, or null until it has a key, a size and a non-empty description. */
+/** The cover as stored in the article (null with no photo). A blank description is kept as '': publishing is blocked until it is filled in. */
 export function coverValue(pending, alt) {
-  const text = String(alt ?? '').trim();
-  if (!pending || !text || !MEDIA_KEY_RE.test(String(pending.key)) || !isDim(pending.width) || !isDim(pending.height)) return null;
-  return { key: pending.key, alt: text, width: pending.width, height: pending.height };
+  if (!pending || !MEDIA_KEY_RE.test(String(pending.key)) || !isDim(pending.width) || !isDim(pending.height)) return null;
+  return { key: pending.key, alt: String(alt ?? '').trim(), width: pending.width, height: pending.height };
 }

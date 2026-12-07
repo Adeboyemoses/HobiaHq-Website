@@ -5,6 +5,7 @@
 import { h } from '../lib/dom.js';
 
 let counter = 0;
+export const LOCKED_MESSAGE = 'This article is locked because someone else saved it. Close this and copy your changes.';
 
 export function openModal({ title, content, wide = false, returnFocus = null, onClose = null }) {
   const id = `modal-${++counter}`;

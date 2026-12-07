@@ -19,13 +19,16 @@ export async function loadSource(file) {
   } catch {
     throw new ImageError('That file could not be read as a photo. Please choose a different JPEG, PNG or WebP photo.');
   }
-  const { width, height } = downscaleSize(bitmap.width, bitmap.height);
-  const canvas = canvasOf(width, height);
-  const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap, 0, 0, width, height);
-  bitmap.close?.();
-  return { canvas, width, height };
+  try {
+    const { width, height } = downscaleSize(bitmap.width, bitmap.height);
+    const canvas = canvasOf(width, height);
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    return { canvas, width, height };
+  } finally {
+    bitmap.close?.();
+  }
 }
 
 /** WebP at 0.85, else JPEG at 0.85; if too big, once more at 0.7; if still too big, a plain message. */

@@ -7,6 +7,7 @@ import { LIMITS, validateSlug } from '../../shared/article-rules.js';
 import { addTopics, authorOptions, SlugFollow } from '../lib/doc.js';
 import { coverValue, isAcceptedType, TYPE_MESSAGE } from '../lib/imagemath.js';
 import { openCropDialog } from './crop.js';
+import { LOCKED_MESSAGE } from './dialog.js';
 
 export function createFields({ form, slug, published, liveSlug, cover: savedCover, upload, onChange }) {
   const follow = new SlugFollow({ slug, title: form.title, published });
@@ -135,8 +136,9 @@ export function createFields({ form, slug, published, liveSlug, cover: savedCove
     chooseBtn.textContent = pending ? 'Replace cover photo' : 'Choose cover photo';
     coverHelp.textContent = coverAlt.value.trim()
       ? 'Read aloud by screen readers and shown if the photo cannot load.'
-      : 'Required. Say what the photo shows, for people who cannot see it. The cover is not saved until you do.';
+      : 'Required to publish. Say what the photo shows, for people who cannot see it.';
   }
+  let closeCover = null;
   coverAlt.addEventListener('input', () => { showCover(); changed(); });
   coverFile.addEventListener('change', async () => {
     const file = coverFile.files[0];
@@ -144,8 +146,10 @@ export function createFields({ form, slug, published, liveSlug, cover: savedCove
     coverMsg.hidden = true;
     if (!file) return;
     if (!isAcceptedType(file.type)) { coverMsg.textContent = TYPE_MESSAGE; coverMsg.hidden = false; return; }
-    const res = await openCropDialog(file, { upload, returnFocus: chooseBtn });
+    const res = await openCropDialog(file, { upload, returnFocus: chooseBtn, closeHook: (fn) => { closeCover = fn; } });
+    closeCover = null;
     if (!res) return;
+    if (chooseBtn.disabled) { coverMsg.textContent = LOCKED_MESSAGE; coverMsg.hidden = false; return; }
     pending = res;
     showCover();
     changed();
@@ -193,6 +197,7 @@ export function createFields({ form, slug, published, liveSlug, cover: savedCove
 
   /** Locks every field (after a conflict). */
   function setDisabled(flag) {
+    if (flag) closeCover?.();
     for (const el of [...main.querySelectorAll('input,textarea,select,button'), ...side.querySelectorAll('input,textarea,select,button'), ...coverField.querySelectorAll('input,button')]) el.disabled = flag;
   }
 
