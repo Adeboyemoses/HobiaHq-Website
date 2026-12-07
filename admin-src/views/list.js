@@ -21,7 +21,7 @@ function when(ms) {
 function row(a) {
   const title = a.title && a.title.trim() ? a.title : 'Untitled';
   const statusCell = [chip(a.status)];
-  if (a.status === 'scheduled' && typeof a.publish_at === 'number') statusCell.push(h('span', { class: 'sub' }, `Goes live ${relativeTime(a.publish_at)}`));
+  if (a.status === 'scheduled' && typeof a.publish_at === 'number') statusCell.push(h('span', { class: 'sub' }, a.publish_at <= Date.now() ? 'Going live now' : `Goes live ${relativeTime(a.publish_at)}`));
   return h('tr', null,
     h('td', { class: 'col-title', 'data-label': 'Title' }, h('div', null, h('a', { href: editHref(a.id) }, title), h('span', { class: 'sub' }, `/insights/${a.slug}/`))),
     h('td', { 'data-label': 'Status' }, h('div', null, statusCell)),

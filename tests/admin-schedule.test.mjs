@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { localToUtcIso, scheduleAt, formatScheduled, zoneLabel, toLocalInputs, SCHEDULE_PAST_MESSAGE } from '../admin-src/lib/time.js';
+import { stillSchedulable, SCHEDULE_PASSED_MESSAGE, localToUtcIso, scheduleAt, formatScheduled, zoneLabel, toLocalInputs, SCHEDULE_PAST_MESSAGE } from '../admin-src/lib/time.js';
 
 const LAGOS = 'Africa/Lagos', NY = 'America/New_York';
 
@@ -55,4 +55,22 @@ test('toLocalInputs round-trips with localToUtcIso', () => {
   const { date, time } = toLocalInputs(Date.parse(iso), LAGOS);
   assert.deepEqual({ date, time }, { date: '2026-12-09', time: '09:00' });
   assert.equal(localToUtcIso(date, time, LAGOS), iso);
+});
+
+test('zoneLabel: Etc/GMT zones show the real UTC offset (sign is inverted in the zone name)', () => {
+  assert.equal(zoneLabel('Etc/GMT+5'), 'UTC-5');
+  assert.equal(zoneLabel('Etc/GMT-5'), 'UTC+5');
+  assert.equal(zoneLabel('Etc/GMT'), 'UTC');
+  assert.equal(zoneLabel('Etc/UTC'), 'UTC');
+  assert.equal(zoneLabel('America/New_York'), 'New York time');
+});
+
+test('stillSchedulable: needs about 30 seconds of lead at send time', () => {
+  const now = 1_000_000_000_000;
+  assert.equal(stillSchedulable(new Date(now + 60_000).toISOString(), now), true);
+  assert.equal(stillSchedulable(new Date(now + 30_000).toISOString(), now), true);
+  assert.equal(stillSchedulable(new Date(now + 29_999).toISOString(), now), false);
+  assert.equal(stillSchedulable(new Date(now - 1).toISOString(), now), false);
+  assert.equal(stillSchedulable('nope', now), false);
+  assert.equal(SCHEDULE_PASSED_MESSAGE, 'That time has passed while saving. Choose a later time.');
 });

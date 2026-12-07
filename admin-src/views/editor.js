@@ -14,7 +14,7 @@ import { api, uploadImage } from '../api.js';
 import { errorMessage } from '../lib/errors.js';
 import { h, mount, statusLine } from '../lib/dom.js';
 import { articleApi } from '../lib/ids.js';
-import { scheduleAt, formatScheduled, toLocalInputs } from '../lib/time.js';
+import { scheduleAt, formatScheduled, toLocalInputs, stillSchedulable, SCHEDULE_PASSED_MESSAGE } from '../lib/time.js';
 import { formFromDoc, docFromForm, sendableDoc } from '../lib/doc.js';
 import { initialSave, reduceSave, saveStatus } from '../lib/savestate.js';
 import { reconcileLostSave, unsavedText } from '../lib/recover.js';
@@ -133,6 +133,7 @@ export async function renderEditor(main, ctx, id) {
   const timeInput = h('input', { id: 'sched-time', type: 'time', 'aria-describedby': 'sched-hint' });
   const scheduleBtn = h('button', { class: 'btn btn--ghost', type: 'button', 'aria-describedby': 'pub-checks pub-status', onclick: () => schedule() }, 'Schedule');
   const cancelScheduleBtn = h('button', { class: 'btn btn--ghost btn--sm', type: 'button', onclick: () => cancelSchedule() }, 'Cancel schedule');
+  const dueNote = h('p', { class: 'hint', hidden: true }, 'This article is about to go live; it is waiting for the next deploy.');
   const scheduleBox = h('div', { class: 'stack-sm', role: 'group', 'aria-labelledby': 'sched-h' },
     h('h3', { id: 'sched-h' }, 'Schedule'),
     h('div', { class: 'field' }, h('label', { for: 'sched-date' }, 'Date'), dateInput),
@@ -166,7 +167,9 @@ export async function renderEditor(main, ctx, id) {
       !blocking.length && !warnings.length ? h('li', { class: 'check check--ok' }, 'Ready to publish.') : null);
     publishBtn.textContent = st === 'scheduled' ? 'Publish now' : article.live ? 'Publish changes' : 'Publish';
     publishBtn.disabled = blocking.length > 0 || save.conflict;
-    scheduleBox.hidden = st === 'live';   // the server refuses to schedule a live article
+    const due = st === 'scheduled' && typeof article.publish_at === 'number' && article.publish_at <= Date.now();
+    scheduleBox.hidden = st === 'live' || due;   // due: the server would refuse a reschedule (409)
+    dueNote.hidden = !due;
     scheduleBtn.textContent = st === 'scheduled' ? 'Reschedule' : 'Schedule';
     scheduleBtn.disabled = blocking.length > 0 || save.conflict;
     dateInput.disabled = timeInput.disabled = save.conflict;
@@ -319,12 +322,13 @@ export async function renderEditor(main, ctx, id) {
       if (save.dirty || JSON.stringify(current()) !== savedSnap) {
         if (!(await doSave(false))) { pubStatus.show(`Not ${verb}: the article could not be saved first.`, 'err'); return; }
       }
+      if (at && !stillSchedulable(at)) { pubStatus.show(SCHEDULE_PASSED_MESSAGE, 'err'); return; }   // the save took long enough to pass it
       pubStatus.show(at ? 'Scheduling...' : 'Publishing...');
       try {
         const res = await call(articleApi(id, 'publish'), { method: 'POST', body: at ? { expectedUpdatedAt: save.token, at } : { expectedUpdatedAt: save.token } });
         article = res.article;
         dispatch({ type: 'token', token: res.article.updated_at });
-        if (at) {
+        if (at && res.article.status === 'scheduled') {
           pubStatus.show(`Scheduled for ${formatScheduled(Date.parse(at), TIME_ZONE)}. It goes live within about 15 minutes after that, plus build time.`, 'ok');
           return;
         }
@@ -362,7 +366,7 @@ export async function renderEditor(main, ctx, id) {
         pubStatus.show('Schedule cancelled. The article is a draft again.', 'ok');
         scheduleBtn.focus();
       } catch (err) {
-        if (err.status === 409 && err.code === 'conflict') { pubStatus.show('The schedule was not cancelled.', 'err'); enterConflict(); return; }
+        // The unpublish endpoint takes no expectedUpdatedAt, so a 'conflict' is not expected here.
         pubStatus.show(`The schedule was not cancelled. ${errorMessage(err)}`, 'err');
       }
     }).finally(refreshPanel);
@@ -460,6 +464,7 @@ export async function renderEditor(main, ctx, id) {
         h('div', { class: 'actions' }, publishBtn, unpublishBtn),
         unpublishBox,
         scheduleBox,
+        dueNote,
         pubStatus),
       h('section', { class: 'panel stack-sm', 'aria-labelledby': 'det-h' },
         h('h2', { id: 'det-h' }, 'Details'),

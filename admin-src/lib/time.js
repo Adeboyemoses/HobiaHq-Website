@@ -68,10 +68,22 @@ export function scheduleAt(date, time, timeZone, now = Date.now()) {
   return { ok: true, iso };
 }
 
-/* "Lagos time", "New York time" */
+/* "Lagos time", "New York time"; Etc/GMT+5 zones (POSIX sign is inverted) read as "UTC-5". */
 export function zoneLabel(timeZone) {
-  const name = String(timeZone || 'UTC').split('/').pop().replace(/_/g, ' ');
+  const tz = String(timeZone || 'UTC');
+  if (/^Etc\/(UTC|GMT|UCT|Zulu|Universal)$/.test(tz)) return 'UTC';
+  const etc = /^Etc\/GMT([+-])(\d{1,2})$/.exec(tz);
+  if (etc) return `UTC${etc[1] === '+' ? '-' : '+'}${Number(etc[2])}`;
+  const name = tz.split('/').pop().replace(/_/g, ' ');
   return name === 'UTC' ? 'UTC' : `${name} time`;
+}
+
+/* Re-check just before sending, after the save: the chosen instant must still be at least ~30 s ahead. */
+export const SEND_LEAD_MS = 30 * 1000;
+export const SCHEDULE_PASSED_MESSAGE = 'That time has passed while saving. Choose a later time.';
+export function stillSchedulable(iso, now = Date.now()) {
+  const t = Date.parse(iso);
+  return Number.isFinite(t) && t - now >= SEND_LEAD_MS;
 }
 
 /* "Tue 9 Dec, 09:00 (Lagos time)"; the year is added when it is not the current one. */
