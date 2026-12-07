@@ -11,17 +11,18 @@ function fakeR2(log = []) {
   const m = new Map();
   return {
     m, log, puts: 0, gets: 0, failPut: false,
-    async put(k, v) {
+    meta: new Map(),
+    async put(k, v, opts = {}) {
       this.log.push('r2.put');
       if (this.failPut) throw new Error('r2 down');
-      this.puts++; m.set(k, v);
+      this.puts++; m.set(k, v); this.meta.set(k, opts.httpMetadata || {});
     },
     async get(k) {
       this.gets++;
       if (!m.has(k)) return null;
-      return { body: new Response(m.get(k)).body };
+      return { body: new Response(m.get(k)).body, size: m.get(k).byteLength, httpMetadata: this.meta.get(k) };
     },
-    async head(k) { this.gets++; return m.has(k) ? { size: m.get(k).byteLength } : null; }
+    async head(k) { this.gets++; return m.has(k) ? { size: m.get(k).byteLength, httpMetadata: this.meta.get(k) } : null; }
   };
 }
 // Wraps the D1 shim so every prepare() is counted and INSERTs are logged.
@@ -122,20 +123,86 @@ test('same bytes twice give one row and one R2 object', async () => {
   assert.equal(env.MEDIA.m.size, 1);
 });
 
-test('GET of a key not in media is 404 even if present in R2', async () => {
+// Changed rule (I2): serving no longer reads D1. The object existing in MEDIA with an image content type is enough,
+// because only storeImage writes there, after checking the magic bytes.
+const get = (env, key, headers = {}, ctx = {}) =>
+  onRequestGet({ env, request: new Request('https://x/media/' + key, { headers }), params: { key: [key] }, ...ctx });
+const noDB = (env) => ({ MEDIA: env.MEDIA, DB: { prepare() { throw new Error('D1 must not be used to serve media'); } } });
+
+test('GET serves an R2 object without touching D1, with type from R2 and length from the object', async () => {
   const env = setup();
-  const key = 'a'.repeat(64) + '.png';
-  await env.MEDIA.put(key, png());
-  const res = await onRequestGet({ env, request: new Request('https://x/media/' + key), params: { key: [key] } });
-  assert.equal(res.status, 404);
+  const { key } = await storeImage(env, EDITOR, ab(png()), 'image/png');
+  assert.deepEqual(env.MEDIA.meta.get(key), { contentType: 'image/png' }, 'storeImage records the content type in R2');
+  const res = await get(noDB(env), key);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Content-Type'), 'image/png');
+  assert.equal(res.headers.get('Content-Length'), String(png().byteLength));
+  assert.equal(res.headers.get('ETag'), `"${key}"`);
+  assert.equal(res.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
+  assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(res.headers.get('Content-Security-Policy'), "default-src 'none'");
 });
 
-test('row present but object missing is 404', async () => {
+test('GET of a key present in R2 with a non-image or missing content type is 404', async () => {
+  const env = setup();
+  const key = 'a'.repeat(64) + '.png';
+  for (const httpMetadata of [{ contentType: 'text/html' }, { contentType: 'image/svg+xml' }, {}, undefined]) {
+    await env.MEDIA.put(key, png(), httpMetadata ? { httpMetadata } : undefined);
+    assert.equal((await get(noDB(env), key)).status, 404, JSON.stringify(httpMetadata));
+    const head = await onRequestHead({ env: noDB(env), request: new Request('https://x/media/' + key, { method: 'HEAD' }), params: { key: [key] } });
+    assert.equal(head.status, 404);
+  }
+});
+
+test('GET of a key absent from R2 is 404, even with a matching If-None-Match', async () => {
   const env = setup();
   const key = 'b'.repeat(64) + '.png';
-  await env.DB.prepare('INSERT INTO media (key,type,size,created_at,created_by) VALUES (?,?,?,?,?)').bind(key, 'image/png', 1, 1, 'x').run();
-  const res = await onRequestGet({ env, request: new Request('https://x/media/' + key), params: { key: [key] } });
-  assert.equal(res.status, 404);
+  assert.equal((await get(noDB(env), key)).status, 404);
+  assert.equal((await get(noDB(env), key, { 'If-None-Match': `"${key}"` })).status, 404);
+});
+
+test('If-None-Match with the ETag answers 304 with no body', async () => {
+  const env = setup();
+  const { key } = await storeImage(env, EDITOR, ab(webp()), 'image/webp');
+  for (const inm of [`"${key}"`, `W/"${key}"`, `"other", "${key}"`, '*']) {
+    const res = await get(noDB(env), key, { 'If-None-Match': inm });
+    assert.equal(res.status, 304, inm);
+    assert.equal(res.headers.get('ETag'), `"${key}"`);
+    assert.equal(res.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
+    assert.equal(await res.text(), '');
+  }
+  assert.equal((await get(noDB(env), key, { 'If-None-Match': '"something-else"' })).status, 200);
+});
+
+test('GET goes through the Workers cache when caches.default exists', async () => {
+  const env = setup();
+  const { key } = await storeImage(env, EDITOR, ab(png()), 'image/png');
+  const store = new Map();
+  const cache = {
+    async match(req) { return store.get(req.url)?.clone() ?? undefined; },
+    async put(req, res) { store.set(req.url, res); }
+  };
+  const had = 'caches' in globalThis, prev = globalThis.caches;
+  globalThis.caches = { default: cache };
+  try {
+    const waited = [];
+    const first = await get(noDB(env), key, {}, { waitUntil: (p) => waited.push(p) });
+    assert.equal(first.status, 200);
+    await Promise.all(waited);
+    assert.equal(store.size, 1, 'a 200 is stored');
+    env.MEDIA.gets = 0;
+    const second = await get(noDB(env), key, {}, { waitUntil: (p) => waited.push(p) });
+    assert.equal(second.status, 200);
+    assert.equal(env.MEDIA.gets, 0, 'served from the cache, R2 untouched');
+    assert.equal((await second.arrayBuffer()).byteLength, png().byteLength);
+    // A 404 is never cached.
+    const missing = 'c'.repeat(64) + '.png';
+    assert.equal((await get(noDB(env), missing, {}, { waitUntil: (p) => waited.push(p) })).status, 404);
+    await Promise.all(waited);
+    assert.equal(store.size, 1);
+  } finally {
+    if (had) globalThis.caches = prev; else delete globalThis.caches;
+  }
 });
 
 test('malformed keys are 404 and never touch storage, even with row and object present', async () => {

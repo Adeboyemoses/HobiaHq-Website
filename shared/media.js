@@ -43,7 +43,8 @@ export async function storeImage(env, editor, bytes, claimedType) {
   if (claimed !== type) throw new MediaError(TYPES[claimed] ? 'type_mismatch' : 'bad_type');
 
   const key = `${await sha256Hex(bytes)}.${TYPES[type]}`;
-  // Object first, row second: a row never points at a missing object.
+  // Object first, row second: a row never points at a missing object. The contentType on the object is what
+  // /media/<key> serves (it never reads D1); the row is bookkeeping only.
   await env.MEDIA.put(key, bytes, { httpMetadata: { contentType: type } });
   await env.DB.prepare('INSERT OR IGNORE INTO media (key, type, size, created_at, created_by) VALUES (?, ?, ?, ?, ?)')
     .bind(key, type, size, Date.now(), editor.email).run();
