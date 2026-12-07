@@ -366,18 +366,25 @@ test('a re-request never restores attempts', async () => {
   assert.equal((await verifyLoginCode(env, LISTED, codeFrom(mails[2]))).ok, true);
 });
 
-test('per-email verify cap: 10 an hour, then refused without touching codes', async () => {
+test('no per-email verify lockout: 11+ wrong verifies from many IPs do not block a live code', async () => {
   const env = makeEnv();
-  for (let i = 0; i < 10; i++) await verifyLoginCode(env, LISTED, '123456');
+  const req = (code, i) => new Request('https://hobiahq.com/api/admin/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': `172.16.0.${i}` },
+    body: JSON.stringify({ email: LISTED, code })
+  });
+  for (let i = 0; i < 12; i++) assert.equal((await verify({ request: req('123456', i), env, data: {} })).status, 400);
+
   await requestLoginCode(env, LISTED, 'ip');
   const code = codeFrom(mails[0]);
-  assert.deepEqual(await verifyLoginCode(env, LISTED, code), { ok: false });
-  assert.equal(await env.DB.prepare('SELECT attempts FROM login_codes').first('attempts'), 0, 'codes untouched');
-  assert.equal(await count(env, 'sessions'), 0);
-  // Unlisted addresses are counted the same way.
-  for (let i = 0; i < 11; i++) await verifyLoginCode(env, UNLISTED, '123456');
-  const { results } = await env.DB.prepare("SELECT count FROM rate_limits WHERE key LIKE 'verify:%'").all();
-  assert.deepEqual(results.map((r) => r.count).sort(), [11, 11]);
+  const wrong = code === '000000' ? '111111' : '000000';
+  for (let i = 0; i < 4; i++) await verify({ request: req(wrong, 20 + i), env, data: {} });
+
+  const res = await verify({ request: req(code, 99), env, data: {} });
+  assert.equal(res.status, 200, 'the 5th attempt on a live code still succeeds');
+  assert.match(res.headers.get('Set-Cookie'), /^hobia_admin=[0-9a-f]{64}; /);
+  const keys = (await env.DB.prepare('SELECT key FROM rate_limits').all()).results.map((r) => r.key);
+  assert.ok(!keys.some((k) => k.startsWith('verify:')), 'no per-email verify counter');
 });
 
 test('verify handler: 31st request from one IP in an hour is 429', async () => {

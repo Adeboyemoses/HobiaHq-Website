@@ -81,7 +81,6 @@ export async function ensureSeedEditors(env) {
 
 const HOUR_MS = 3600 * 1000;
 export const ISSUE_PER_HOUR = 5;
-export const VERIFY_PER_HOUR = 10;
 
 /* Rate-limit keys carry a hash of the address, never the address itself. */
 const emailKey = async (kind, email) => `${kind}:${await sha256Hex(`email:${email}`)}`;
@@ -108,6 +107,9 @@ export async function requestLoginCode(env, email, ip) {
   if (!editor || !allowed) return;
 
   const now = Date.now();
+  // Accepted tradeoff: verify is not behind Turnstile, so anyone can burn a
+  // live code with 5 wrong guesses. That locks sign-in for this address for
+  // at most the code's 10-minute life, after which a fresh code is issued.
   const issued = await env.DB.prepare(
     `INSERT INTO login_codes (email, code_hash, expires_at, attempts) VALUES (?1, ?2, ?3, 0)
      ON CONFLICT(email) DO UPDATE SET
@@ -143,18 +145,19 @@ export async function requestLoginCode(env, email, ip) {
 
 /**
  * Listed and unlisted addresses, right or wrong codes, all issue the same
- * statements up to the comparison: the per-address limit (10 an hour) and
- * one conditional UPDATE. Dead or expired rows are left to be overwritten
- * by the next issue.
+ * statements up to the comparison: one conditional UPDATE. Dead or expired
+ * rows are left to be overwritten by the next issue.
+ *
+ * There is deliberately no per-address verify limit: one would let anyone
+ * lock an editor out with a few unchallenged requests. Guessing is bounded
+ * by issuance (5 an hour, behind Turnstile) times 5 cumulative attempts per
+ * code, plus the per-IP limit in verify.js.
  */
 export async function verifyLoginCode(env, email, code) {
   email = normaliseEmail(email);
   code = String(code || '').trim();
   const now = Date.now();
 
-  if (!(await rateLimit(env, await emailKey('verify', email), VERIFY_PER_HOUR, HOUR_MS))) {
-    return { ok: false };
-  }
   const candidate = await codeHash(email, code);
 
   // Count the attempt before comparing, atomically, so parallel guesses
