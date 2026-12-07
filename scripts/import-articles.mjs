@@ -69,6 +69,16 @@ function main(argv) {
   for (const a of readArticles(dir)) {
     for (const msg of validateDoc(a.doc)) console.error(`Warning: ${a.file}: ${msg}`);
   }
+  const seen = new Map();
+  let collisions = 0;
+  for (const a of readArticles(dir)) {
+    if (seen.has(a.slug)) { collisions++; console.error(`Warning: ${a.file} and ${seen.get(a.slug)} both become the address "${a.slug}". Only the first is imported.`); }
+    else seen.set(a.slug, a.file);
+  }
+  if (collisions && target === '--remote' && !argv.includes('--allow-collisions')) {
+    console.error('Refusing to import. Rename the files, or pass --allow-collisions to import anyway.');
+    process.exit(1);
+  }
   const sql = articlesToSql(dir);
   if (print) { process.stdout.write(sql); return; }
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hobia-import-')), 'import.sql');

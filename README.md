@@ -22,7 +22,7 @@ If you run `wrangler pages deploy .` out of habit, the live site will break, bec
 | `npm run build` | Builds the admin app and the public site into `dist/`. Needs `BUILD_TOKEN` and a live export endpoint |
 | `npm run dev` | Builds from the test export in `tests/fixtures/export.json` and serves `dist/` locally with the functions running |
 | `npm test` | Runs all tests |
-| `npm run deploy` | Builds and deploys `dist/` to Cloudflare Pages |
+| `npm run deploy` | Builds and deploys `dist/` to production (`--branch=main`) on the Pages project `hobiahq` |
 
 ## What is where
 
@@ -76,31 +76,28 @@ npx wrangler r2 bucket create hobiahq-media
 npx wrangler d1 migrations apply hobiahq-admin --remote
 ```
 
-**4. Bind and configure the Pages project.** In Cloudflare: Pages, the hobiahq project, Settings.
+**4. Bindings and settings.** `wrangler.toml` is the source of truth for this Pages project, so the bindings and plain settings live there, not in the dashboard.
 
-Bindings:
+- The `DB` (D1) and `MEDIA` (R2) bindings are already declared in `wrangler.toml`. Make sure `database_id` is the real one from step 1. Do not add these bindings in the dashboard.
+- Plain settings go in the `[vars]` table of `wrangler.toml`: `GITHUB_REPO` is already set to `Adeboyemoses/HobiaHq-Website`. Paste the Turnstile site key into `TURNSTILE_SITE_KEY`.
+- Anything sensitive or per person is a **Secret**. Set each in the dashboard (Pages, hobiahq, Settings, Variables and Secrets, type Secret) or with `npx wrangler pages secret put NAME --project-name hobiahq`.
 
-| Type | Name | Points to |
+| Name | Where it goes | Value |
 |---|---|---|
-| D1 database | `DB` | `hobiahq-admin` |
-| R2 bucket | `MEDIA` | `hobiahq-media` |
+| `GITHUB_REPO` | `wrangler.toml` `[vars]` | `Adeboyemoses/HobiaHq-Website` |
+| `TURNSTILE_SITE_KEY` | `wrangler.toml` `[vars]` | The Turnstile site key |
+| `ADMIN_EMAILS` | Secret | The two writers' emails, separated by commas |
+| `BUILD_TOKEN` | Secret | Run `openssl rand -hex 32`. Use the same value in GitHub secrets |
+| `GITHUB_DEPLOY_TOKEN` | Secret | A fine-grained GitHub token for this one repository, with only "Actions: Read and write" |
+| `ZEPTO_TOKEN`, `MAIL_FROM`, `MAIL_TO` | Secret | Already used by the contact form. Set them again as Secrets if the dashboard no longer shows them after the first deploy |
+| `TURNSTILE_SECRET` | Secret | The Turnstile secret key. Also used by the form |
+| `ZEPTO_HOST` | Secret | Optional |
 
-Variables and secrets (Production):
+Do **not** set `ENVIRONMENT=dev` anywhere in production. It switches off the protections used for local work.
 
-| Name | Type | Value |
-|---|---|---|
-| `ADMIN_EMAILS` | text | The two writers' emails, separated by commas |
-| `BUILD_TOKEN` | secret | Run `openssl rand -hex 32`. Use the same value in GitHub secrets |
-| `GITHUB_REPO` | text | `Adeboyemoses/HobiaHq-Website` |
-| `GITHUB_DEPLOY_TOKEN` | secret | A fine-grained GitHub token for this one repository, with only "Actions: Read and write" |
-| `ZEPTO_TOKEN`, `MAIL_FROM`, `MAIL_TO` | as before | Already set for the contact form. See the form section below |
-| `TURNSTILE_SECRET` | secret | New for the admin sign-in. Also used by the form |
-| `TURNSTILE_SITE_KEY` | text | The Turnstile site key. Also set it as `TURNSTILE_SITE_KEY` at build time (or in `src/site.mjs`) for the forms |
-| `ZEPTO_HOST` | text | Optional |
+The Turnstile site key is needed twice. At run time the admin sign-in reads it from `[vars]`. At build time the contact forms read `TURNSTILE_SITE_KEY` from the environment. Add it as a GitHub Actions repository variable named `TURNSTILE_SITE_KEY`. The workflow passes it to the build. If the variable is empty, the build uses the key written in `src/site.mjs`.
 
-Do **not** set `ENVIRONMENT=dev` in production. It switches off the protections used for local work.
-
-In GitHub, add the repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `BUILD_TOKEN` (the same value as in Cloudflare).
+In GitHub, also add the repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `BUILD_TOKEN` (the same value as in Cloudflare).
 
 **5. Cut over, in this order.** The build needs the export endpoint, so the functions must be live before the new build runs.
 
@@ -109,8 +106,11 @@ In GitHub, add the repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUN
    ```bash
    echo '{"generated_at":1,"articles":[],"redirects":[]}' > /tmp/empty-export.json
    node scripts/build-admin.mjs && node build.mjs --local /tmp/empty-export.json
-   npx wrangler pages deploy dist
+   npx wrangler pages deploy dist --project-name=hobiahq --branch=main
    ```
+
+   This deploy goes to **production on purpose**, from your branch, so the functions exist on hobiahq.com. `--branch=main` is what makes it production. Without it wrangler makes a preview and the export check below fails. The project name must match your Pages project (the workflow uses the `CF_PAGES_PROJECT` variable, default `hobiahq`).
+   After this deploy, open Settings, Bindings in the Pages project and confirm `DB` and `MEDIA` are listed.
 
 2. Import the old articles as drafts: `node scripts/import-articles.mjs --remote`
 3. Check the export works. It should print JSON with an `articles` list:
@@ -120,6 +120,15 @@ In GitHub, add the repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUN
    ```
 
 4. Merge to `main`. The workflow builds from the export and deploys.
+
+**Check it worked.**
+
+```bash
+curl "https://hobiahq.com/api/waitlist?check=1"
+curl -H "Authorization: Bearer $BUILD_TOKEN" https://hobiahq.com/api/admin/export
+```
+
+The first is the form health check. The second prints JSON with an `articles` list.
 
 **6. First sign-in.** Open `https://hobiahq.com/admin`, enter an address from `ADMIN_EMAILS`, then enter the code that arrives by email.
 

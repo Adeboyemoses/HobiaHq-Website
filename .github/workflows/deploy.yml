@@ -8,7 +8,8 @@
 #   BUILD_TOKEN            the same value as the BUILD_TOKEN secret in the Pages project
 #
 # Optional repository variables: CF_PAGES_PROJECT (default hobiahq), SITE_URL (default
-# https://hobiahq.com), EXPORT_URL (only if the export lives somewhere else).
+# https://hobiahq.com), EXPORT_URL (only if the export lives somewhere else),
+# TURNSTILE_SITE_KEY (the Turnstile site key for the contact forms).
 name: Deploy
 on:
   push:
@@ -33,6 +34,7 @@ jobs:
         env:
           BUILD_TOKEN: ${{ secrets.BUILD_TOKEN }}
           EXPORT_URL: ${{ vars.EXPORT_URL }}   # empty means the build default
+          TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}   # empty means the default in src/site.mjs
       - run: npx wrangler pages deploy dist --project-name=${{ vars.CF_PAGES_PROJECT || 'hobiahq' }} --branch=main
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -41,8 +43,14 @@ jobs:
         env:
           BUILD_TOKEN: ${{ secrets.BUILD_TOKEN }}
           SITE_URL: ${{ vars.SITE_URL || 'https://hobiahq.com' }}
+        shell: bash
         run: |
-          jq -n --argjson asOf "$(cat .build/export-generated-at)" '{asOf:$asOf}' \
+          asOf="$(cat .build/export-generated-at)"
+          if ! [[ "$asOf" =~ ^[0-9]+$ ]]; then
+            echo "::error::.build/export-generated-at is not a number: '$asOf'"
+            exit 1
+          fi
+          jq -n --argjson asOf "$asOf" '{asOf:$asOf}' \
             | curl --fail-with-body -sS -X POST \
                 -H "Authorization: Bearer $BUILD_TOKEN" \
                 -H "Content-Type: application/json" \

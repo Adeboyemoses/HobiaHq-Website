@@ -8,7 +8,7 @@
     "test": "node --disable-warning=ExperimentalWarning --test tests/",
     "build": "node scripts/build-admin.mjs && node build.mjs",
     "dev": "node scripts/build-admin.mjs && node build.mjs --local tests/fixtures/export.json && wrangler pages dev dist",
-    "deploy": "npm run build && wrangler pages deploy dist"
+    "deploy": "npm run build && wrangler pages deploy dist --project-name=hobiahq --branch=main"
   },
   "engines": {
     "node": ">=22.13"

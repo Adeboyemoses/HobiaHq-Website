@@ -10,3 +10,9 @@ database_id = "REPLACE_WITH_ID"
 [[r2_buckets]]
 binding = "MEDIA"
 bucket_name = "hobiahq-media"
+
+# Non-sensitive settings. Secrets (ADMIN_EMAILS, BUILD_TOKEN, GITHUB_DEPLOY_TOKEN, ZEPTO_TOKEN,
+# MAIL_FROM, MAIL_TO, TURNSTILE_SECRET) are set in Cloudflare, never here. Do not set ENVIRONMENT.
+[vars]
+GITHUB_REPO = "Adeboyemoses/HobiaHq-Website"
+TURNSTILE_SITE_KEY = ""   # paste the Turnstile site key

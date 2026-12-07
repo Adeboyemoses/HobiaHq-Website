@@ -144,3 +144,15 @@ test('a missing admin-dist does not fail the build', () => {
   assert.match(r.stderr, /admin app is not included/);
   assert.ok(fs.existsSync(path.join(o, 'admin/site.css')));
 });
+
+test('an export with zero articles builds a sensible Insights index, feed and sitemap', () => {
+  const o = tmp();
+  const f = path.join(tmp(), 'empty.json');
+  fs.writeFileSync(f, JSON.stringify({ generated_at: 1, articles: [], redirects: [] }));
+  const r = run(['--local', f, '--out', o]);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.match(read(o, 'insights/index.html'), /The first article is on its way/);
+  assert.match(read(o, 'insights/feed.xml'), /<feed[\s\S]*<\/feed>/);
+  assert.doesNotMatch(read(o, 'insights/feed.xml'), /<entry>/);
+  assert.match(read(o, 'sitemap.xml'), /<loc>https:\/\/hobiahq\.com\/insights\/<\/loc>/);
+});
