@@ -9,6 +9,13 @@ import { h, mount, statusLine } from '../lib/dom.js';
 
 const TURNSTILE_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 let turnstileLoading = null;
+let activeWidget = null;
+
+/* Removes the rendered Turnstile widget (its iframe and timers) when the email step goes away. */
+function removeWidget() {
+  if (activeWidget != null && window.turnstile) { try { window.turnstile.remove(activeWidget); } catch { /* already gone */ } }
+  activeWidget = null;
+}
 
 function loadTurnstile() {
   if (window.turnstile) return Promise.resolve(window.turnstile);
@@ -34,6 +41,7 @@ export function renderLogin(root, { siteKey, onSignedIn, notice = '' }) {
   let email = '';
 
   function emailStep(prefill = '', message = '') {
+    removeWidget();
     let token = '', widgetId = null;
     const input = h('input', { id: 'email', name: 'email', type: 'email', autocomplete: 'email', required: true, value: prefill, spellcheck: 'false' });
     const challenge = h('div', { class: 'challenge', id: 'challenge' });
@@ -78,11 +86,13 @@ export function renderLogin(root, { siteKey, onSignedIn, notice = '' }) {
           'expired-callback': () => { token = ''; },
           'error-callback': () => { token = ''; status.show('The security check could not load. Reload the page and try again.', 'err'); }
         });
+        activeWidget = widgetId;
       }).catch(() => status.show('The security check could not load. Check your connection and reload the page.', 'err'));
     }
   }
 
   function codeStep() {
+    removeWidget();
     const input = h('input', { id: 'code', name: 'code', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code',
       pattern: '[0-9]{6}', maxlength: '6', required: true, class: 'code', 'aria-describedby': 'code-help', spellcheck: 'false' });
     const button = h('button', { class: 'btn btn--green', type: 'submit' }, 'Sign in');

@@ -1,16 +1,17 @@
 /*
  * api(path, { method, body }) for the admin API. Adds the CSRF header to
  * every request, parses JSON, and throws an ApiError (status, code, messages)
- * on any non-2xx answer. A 401 also calls the unauthorized handler, which
+ * on any non-2xx answer (err.data keeps the whole payload). A 401 also calls the unauthorized handler, which
  * main.js points at the sign-in view.
  */
 export class ApiError extends Error {
-  constructor(status, code, messages) {
+  constructor(status, code, messages, data = null) {
     super(code || `HTTP ${status}`);
     this.name = 'ApiError';
     this.status = status;
     this.code = code || null;
     this.messages = messages || null;
+    this.data = data;   // the whole error payload: message (invalid_slug), blocking (422), ...
   }
 }
 
@@ -33,7 +34,7 @@ export async function api(path, { method = 'GET', body, quiet401 = false } = {})
   let data = null;
   try { data = await res.json(); } catch { /* empty or non-JSON body */ }
   if (!res.ok) {
-    const err = new ApiError(res.status, data?.error, data?.messages);
+    const err = new ApiError(res.status, data?.error, data?.messages, data);
     if (res.status === 401 && !quiet401) onUnauthorized(err);
     throw err;
   }

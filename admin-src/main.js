@@ -9,11 +9,25 @@ import { h, mount } from './lib/dom.js';
 import { renderLogin } from './views/login.js';
 import { renderList } from './views/list.js';
 import { renderEditors } from './views/editors.js';
+import { renderEditor } from './views/editor.js';
+import { isArticleId } from './lib/ids.js';
 
 const root = document.getElementById('app');
 let me = null;
 let config = null;
 let renderId = 0;
+// The current view's cleanup and its "may I leave?" check (the editor uses both).
+let leaveHooks = [];
+let leaveGuard = null;
+let shownHash = location.hash;
+let revertingHash = false;
+
+function teardown() {
+  const hooks = leaveHooks;
+  leaveHooks = [];
+  leaveGuard = null;
+  for (const fn of hooks) { try { fn(); } catch (e) { console.error(e); } }
+}
 
 setUnauthorizedHandler(() => {
   if (!me) return;
@@ -23,6 +37,7 @@ setUnauthorizedHandler(() => {
 
 async function showLogin(notice = '') {
   renderId++;
+  teardown();
   document.title = 'Sign in · Hobia admin';
   if (!config) {
     try {
@@ -73,15 +88,6 @@ function shell(route) {
   return main;
 }
 
-function placeholder(main, id) {
-  mount(main,
-    h('div', { class: 'pagehead' }, h('h1', { tabindex: '-1' }, 'Edit article')),
-    h('div', { class: 'panel empty' },
-      h('h2', null, 'Editor arrives in the next task'),
-      h('p', null, 'This draft was saved. Its id is ', h('code', null, id), '.'),
-      h('p', null, h('a', { href: '#/' }, 'Back to articles'))));
-}
-
 function notFound(main) {
   mount(main,
     h('div', { class: 'pagehead' }, h('h1', { tabindex: '-1' }, 'Page not found')),
@@ -93,17 +99,35 @@ const TITLES = { list: 'Articles', editors: 'Editors', edit: 'Edit article', not
 function render() {
   if (!me) return;
   const id = ++renderId;
+  teardown();
+  shownHash = location.hash;
   const route = parseRoute(location.hash);
+  // The id goes into API paths: anything but a UUID is "not found", never a request.
+  if (route.name === 'edit' && !isArticleId(route.id)) route.name = 'notfound';
   document.title = `${TITLES[route.name]} · Hobia admin`;
   const main = shell(route);
-  const ctx = { me, alive: () => id === renderId, navigate: (href) => { location.hash = href; } };
-  const views = { list: renderList, editors: renderEditors, edit: (m) => placeholder(m, route.id), notfound: notFound };
+  const ctx = {
+    me, alive: () => id === renderId, navigate: (href) => { location.hash = href; }, reload: () => render(),
+    onLeave: (fn) => { if (id === renderId) leaveHooks.push(fn); },
+    setLeaveGuard: (fn) => { if (id === renderId) leaveGuard = fn; }
+  };
+  const views = { list: renderList, editors: renderEditors, edit: (m, c) => renderEditor(m, c, route.id), notfound: notFound };
   Promise.resolve(views[route.name](main, ctx)).finally(() => {
     if (id === renderId && document.activeElement === document.body) main.querySelector('h1')?.focus();
   });
 }
 
-window.addEventListener('hashchange', () => { if (me) render(); });
+window.addEventListener('hashchange', () => {
+  if (!me) return;
+  if (revertingHash) { revertingHash = false; return; }
+  if (leaveGuard && !leaveGuard()) {
+    // Stay: put the old address back without re-rendering.
+    revertingHash = true;
+    location.hash = shownHash;
+    return;
+  }
+  render();
+});
 
 (async function boot() {
   try {

@@ -1,0 +1,318 @@
+/*
+ * The article editor: fields, the Tiptap body, autosave, Save, Preview and the publish panel.
+ *
+ * Saving: every server write goes through one queue, so there is never more than one request in flight and
+ * each one carries the updated_at token from the last answer. Autosave runs 2 s after typing stops
+ * (makeVersion:false); Save makes a version. A 409 stops all saving and offers a reload; nothing is overwritten.
+ * Opening an article sends no PUT: "dirty" is measured against the editor's own serialisation at load.
+ */
+import { api } from '../api.js';
+import { errorMessage } from '../lib/errors.js';
+import { h, mount, statusLine } from '../lib/dom.js';
+import { articleApi } from '../lib/ids.js';
+import { formFromDoc, docFromForm } from '../lib/doc.js';
+import { initialSave, reduceSave, saveStatus } from '../lib/savestate.js';
+import { checklist } from '../../shared/article-rules.js';
+import { createBodyEditor, getMarkdown } from '../editor/tiptap.js';
+import { createToolbar } from '../editor/toolbar.js';
+import { createFields } from '../editor/fields.js';
+
+const AUTOSAVE_MS = 2000;
+const STATUS = { draft: 'Draft', scheduled: 'Scheduled', live: 'Live' };
+
+const DEPLOY_NOTE = {
+  failed: 'The site rebuild could not be started, so the public site has not changed yet. Try again, or ask an admin to check the deploy settings.',
+  skipped: 'No site rebuild is set up here (deploy skipped), so the public site will not change yet.'
+};
+
+function notFoundView(main) {
+  mount(main,
+    h('div', { class: 'pagehead' }, h('h1', { tabindex: '-1' }, 'Article not found')),
+    h('div', { class: 'panel' }, h('p', null, 'This article does not exist or was deleted.'), h('p', null, h('a', { href: '#/' }, 'Back to articles'))));
+}
+
+function previewDocument(articleHtml) {
+  // The preview HTML is rendered by the server with the same code as the public build. It goes into a
+  // sandbox="" iframe (no scripts, opaque origin) via srcdoc; the stylesheet is the live site's own.
+  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+    '<title>Preview</title><link rel="stylesheet" href="/admin/site.css"></head><body><main id="main">' + articleHtml + '</main></body></html>';
+}
+
+export async function renderEditor(main, ctx, id) {
+  mount(main, h('div', { class: 'pagehead' }, h('h1', { tabindex: '-1' }, 'Edit article')), h('p', { class: 'muted' }, 'Loading the article.'));
+
+  let article;
+  try {
+    ({ article } = await api(articleApi(id)));
+  } catch (err) {
+    if (!ctx.alive() || err.status === 401) return;
+    if (err.status === 404) { notFoundView(main); return; }
+    mount(main, h('div', { class: 'pagehead' }, h('h1', { tabindex: '-1' }, 'Edit article')), h('p', { class: 'status status--err', role: 'alert' }, errorMessage(err)));
+    return;
+  }
+  if (!ctx.alive()) return;
+
+  const base = article.working;
+  let save = initialSave(article.updated_at);
+  let timer = null;
+  let queue = Promise.resolve();
+  let savedSnap = '';
+  let dialog = null;
+
+  // ---- building blocks
+  const status = statusLine();
+  const reloadBtn = h('button', { class: 'btn btn--green btn--sm', type: 'button', hidden: true, onclick: () => ctx.reload() }, 'Reload');
+  const saveBtn = h('button', { class: 'btn btn--green', type: 'button', onclick: () => saveNow() }, 'Save');
+  const previewBtn = h('button', { class: 'btn btn--ghost', type: 'button', onclick: () => openPreview() }, 'Preview');
+
+  const fields = createFields({
+    form: formFromDoc(base), slug: article.slug,
+    published: article.published_at != null || article.live != null,
+    liveSlug: article.live?.slug || null,
+    onChange
+  });
+
+  const surface = h('div', { class: 'editor__body', id: 'body-surface' });
+  const toolbar = createToolbar({ getEditor: () => editor, surfaceId: 'body-editor' });
+  const editor = createBodyEditor({
+    element: surface, markdown: base.body || '', label: 'Article body',
+    onUpdate: () => onChange(),
+    onSelection: (ed) => toolbar.update(ed)
+  });
+  editor.view.dom.id = 'body-editor';
+  editor.view.dom.addEventListener('keydown', toolbar.onEditorKey);
+  toolbar.update(editor);
+
+  const current = () => {
+    const { form, slug } = fields.read();
+    return { doc: docFromForm(base, form, getMarkdown(editor)), slug };
+  };
+  savedSnap = JSON.stringify(current());
+
+  // ---- publish panel
+  const chip = h('span', { class: 'chip' });
+  const liveLine = h('p', { class: 'hint' });
+  const checks = h('ul', { class: 'checks', id: 'pub-checks', 'aria-label': 'Before publishing' });
+  const publishBtn = h('button', { class: 'btn btn--green', type: 'button', 'aria-describedby': 'pub-checks pub-status', onclick: () => publish() }, 'Publish');
+  const pubStatus = statusLine();
+  const unpublishBtn = h('button', { class: 'btn btn--ghost btn--sm', type: 'button', onclick: () => confirmUnpublish() }, 'Unpublish');
+  const unpublishBox = h('div', { class: 'confirm__box confirm__box--stack', hidden: true });
+
+  function refreshPanel() {
+    const st = STATUS[article.status] ? article.status : 'draft';
+    chip.className = `chip chip--${st}`;
+    chip.textContent = STATUS[st];
+    if (article.live) {
+      const path = `/insights/${article.live.slug}/`;
+      mount(liveLine, st === 'scheduled' ? 'Scheduled for ' : 'On the site at ', h('a', { href: path, target: '_blank', rel: 'noopener' }, path));
+    } else mount(liveLine, 'Not on the site.');
+    const { blocking, warnings } = checklist(current().doc);
+    mount(checks,
+      blocking.map((t) => h('li', { class: 'check check--block' }, h('span', { class: 'check__tag' }, 'Blocks publishing'), t)),
+      warnings.map((t) => h('li', { class: 'check check--warn' }, h('span', { class: 'check__tag' }, 'Suggestion'), t)),
+      !blocking.length && !warnings.length ? h('li', { class: 'check check--ok' }, 'Ready to publish.') : null);
+    publishBtn.textContent = article.live ? 'Publish changes' : 'Publish';
+    publishBtn.disabled = blocking.length > 0 || save.conflict;
+    unpublishBtn.hidden = !article.live;
+    if (!article.live) unpublishBox.hidden = true;
+  }
+  pubStatus.id = 'pub-status';
+
+  function dispatch(event) {
+    save = reduceSave(save, event);
+    const { text, tone } = saveStatus(save);
+    status.show(text, tone);
+    reloadBtn.hidden = !save.conflict;
+    saveBtn.disabled = save.conflict;
+    if (save.conflict) { clearTimeout(timer); refreshPanel(); }
+  }
+
+  // ---- change tracking and autosave
+  function onChange() {
+    if (save.conflict) return;
+    const snap = JSON.stringify(current());
+    if (snap === savedSnap && !save.saving) { if (save.dirty) dispatch({ type: 'clean' }); }
+    else dispatch({ type: 'edit' });
+    refreshPanel();
+    clearTimeout(timer);
+    if (save.dirty) timer = setTimeout(autosave, AUTOSAVE_MS);
+  }
+
+  function enqueue(fn) {
+    const p = queue.then(fn);
+    queue = p.catch(() => {});
+    return p;
+  }
+
+  function autosave() {
+    if (!save.dirty || save.conflict || !save.retry || !ctx.alive()) return;
+    enqueue(() => (save.dirty && !save.conflict && save.retry ? doSave(false) : true));
+  }
+
+  async function doSave(makeVersion) {
+    if (save.conflict || !ctx.alive()) return false;
+    clearTimeout(timer);
+    const { doc, slug } = current();
+    const snap = JSON.stringify({ doc, slug });
+    dispatch({ type: 'start' });
+    try {
+      const res = await api(articleApi(id), { method: 'PUT', body: { doc, slug, expectedUpdatedAt: save.token, makeVersion } });
+      article = res.article;
+      savedSnap = snap;
+      dispatch({ type: 'ok', token: res.article.updated_at, at: Date.now() });
+      fields.showProblems([]);
+      fields.showSlugError(null);
+      if (save.dirty && JSON.stringify(current()) === savedSnap) dispatch({ type: 'clean' });
+      if (save.dirty) timer = setTimeout(autosave, AUTOSAVE_MS);
+      refreshPanel();
+      return true;
+    } catch (err) {
+      if (err.status === 409 && err.code === 'conflict') { dispatch({ type: 'conflict' }); return false; }
+      dispatch({ type: 'fail', message: errorMessage(err) });
+      if (err.code === 'invalid_doc') fields.showProblems(err.messages);
+      if (err.code === 'invalid_slug') fields.showSlugError(errorMessage(err));
+      return false;
+    }
+  }
+
+  function saveNow() {
+    if (save.conflict) return;
+    saveBtn.disabled = true;
+    enqueue(() => doSave(true)).finally(() => { saveBtn.disabled = save.conflict; });
+  }
+
+  // ---- publish and unpublish
+  function deployNote(deploy) {
+    return DEPLOY_NOTE[deploy] || null;
+  }
+
+  function publish() {
+    if (save.conflict) return;
+    publishBtn.disabled = true;
+    pubStatus.show('Saving before publishing...');
+    enqueue(async () => {
+      if (save.conflict) return;
+      if (save.dirty || JSON.stringify(current()) !== savedSnap) {
+        if (!(await doSave(false))) { pubStatus.show('Not published: the article could not be saved first.', 'err'); return; }
+      }
+      pubStatus.show('Publishing...');
+      try {
+        const res = await api(articleApi(id, 'publish'), { method: 'POST', body: { expectedUpdatedAt: save.token } });
+        article = res.article;
+        dispatch({ type: 'token', token: res.article.updated_at });
+        const note = deployNote(res.deploy);
+        if (note) pubStatus.show(`Published in the admin. Warning: ${note}`, 'warn');
+        else pubStatus.show('Publishing... live in about two minutes.', 'ok');
+      } catch (err) {
+        if (err.status === 409 && err.code === 'conflict') { dispatch({ type: 'conflict' }); pubStatus.show('Not published.', 'err'); return; }
+        if (err.code === 'blocked' && Array.isArray(err.data?.blocking)) {
+          pubStatus.show(`Not published. ${err.data.blocking.join(' ')}`, 'err');
+          return;
+        }
+        pubStatus.show(`Not published. ${errorMessage(err)}`, 'err');
+      }
+    }).finally(refreshPanel);
+  }
+
+  function confirmUnpublish() {
+    const yes = h('button', { class: 'btn btn--danger btn--sm', type: 'button', onclick: () => {
+      yes.disabled = true;
+      pubStatus.show('Unpublishing...');
+      enqueue(async () => {
+        try {
+          const res = await api(articleApi(id, 'unpublish'), { method: 'POST' });
+          article = res.article;
+          dispatch({ type: 'token', token: res.article.updated_at });
+          const note = deployNote(res.deploy);
+          pubStatus.show(note ? `Unpublished in the admin. Warning: ${note}` : 'Unpublished. The article leaves the site in about two minutes.', note ? 'warn' : 'ok');
+          unpublishBox.hidden = true;
+          publishBtn.focus();
+        } catch (err) {
+          pubStatus.show(errorMessage(err), 'err');
+          yes.disabled = false;
+        }
+      }).finally(refreshPanel);
+    } }, 'Unpublish');
+    const no = h('button', { class: 'btn btn--ghost btn--sm', type: 'button', onclick: () => { unpublishBox.hidden = true; unpublishBtn.focus(); } }, 'Cancel');
+    mount(unpublishBox,
+      h('p', null, 'Take this article off the site? Its address stops working. The text stays here as a draft.'),
+      h('div', { class: 'actions' }, yes, no));
+    unpublishBox.hidden = false;
+    no.focus();
+  }
+
+  // ---- preview
+  async function openPreview() {
+    previewBtn.disabled = true;
+    const { doc, slug } = current();
+    let html;
+    try {
+      ({ html } = await api('/api/admin/preview', { method: 'POST', body: { doc, slug } }));
+    } catch (err) {
+      previewBtn.disabled = false;
+      if (err.code === 'invalid_doc') fields.showProblems(err.messages);
+      status.show(`Could not show the preview: ${errorMessage(err)}`, 'err');
+      return;
+    }
+    previewBtn.disabled = false;
+    if (!ctx.alive()) return;
+    const frame = h('iframe', { class: 'preview__frame', title: 'Article preview', sandbox: '', referrerpolicy: 'no-referrer' });
+    frame.srcdoc = previewDocument(String(html ?? ''));
+    const close = h('button', { class: 'btn btn--ghost btn--sm', type: 'button', onclick: () => dialog.close() }, 'Close preview');
+    dialog?.remove();
+    dialog = h('dialog', { class: 'preview', 'aria-labelledby': 'preview-title' },
+      h('div', { class: 'preview__head' }, h('h2', { id: 'preview-title' }, 'Preview'), h('p', { class: 'hint' }, 'As it will look on the site. Links are not clickable here.'), close),
+      frame);
+    dialog.addEventListener('close', () => { dialog.remove(); dialog = null; previewBtn.focus(); });
+    document.body.append(dialog);
+    dialog.showModal();   // modal: the rest of the page is inert, Escape closes
+    close.focus();
+  }
+
+  // ---- leaving
+  const unsaved = () => save.dirty || save.saving;
+  const onBeforeUnload = (e) => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } };
+  window.addEventListener('beforeunload', onBeforeUnload);
+  ctx.setLeaveGuard(() => !unsaved() || window.confirm('This article has unsaved changes. Leave without saving?'));
+  ctx.onLeave(() => {
+    clearTimeout(timer);
+    window.removeEventListener('beforeunload', onBeforeUnload);
+    dialog?.remove();
+    editor.destroy();
+  });
+
+  // ---- layout
+  const coverNote = base.cover
+    ? h('p', { class: 'hint' }, 'Cover image set. Alt text: ', h('span', null, base.cover.alt || '(none)'))
+    : h('p', { class: 'hint' }, 'No cover image yet. Cover upload is coming soon; an article needs one to publish.');
+
+  mount(main,
+    h('div', { class: 'pagehead editor-head' },
+      h('div', null, h('p', { class: 'crumb' }, h('a', { href: '#/' }, 'Articles')), h('h1', { tabindex: '-1' }, 'Edit article')),
+      h('div', { class: 'editor-head__actions' }, h('div', { class: 'savestate' }, status, reloadBtn), previewBtn, saveBtn)),
+    h('div', { class: 'editor-grid', onkeydown: (e) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveNow(); }
+    } },
+    h('div', { class: 'editor-main' },
+      fields.main,
+      h('div', { class: 'field' },
+        h('p', { class: 'label', id: 'body-label' }, 'Article body'),
+        h('div', { class: 'editor' }, toolbar.element, surface))),
+    h('aside', { class: 'editor-side', 'aria-label': 'Publishing and details' },
+      h('section', { class: 'panel stack-sm', 'aria-labelledby': 'pub-h' },
+        h('div', { class: 'panel__head' }, h('h2', { id: 'pub-h' }, 'Publish'), chip),
+        liveLine,
+        checks,
+        h('div', { class: 'actions' }, publishBtn, unpublishBtn),
+        unpublishBox,
+        pubStatus),
+      h('section', { class: 'panel stack-sm', 'aria-labelledby': 'det-h' },
+        h('h2', { id: 'det-h' }, 'Details'),
+        fields.side,
+        h('div', { class: 'field' }, h('p', { class: 'label' }, 'Cover image'), coverNote)))));
+
+  refreshPanel();
+
+  // Author choices: everyone on the editors list plus Hobia. A failure keeps the current value only.
+  api('/api/admin/editors').then(({ editors }) => { if (ctx.alive()) fields.setAuthors(editors); }).catch(() => {});
+}

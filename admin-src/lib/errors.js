@@ -17,12 +17,19 @@ export const MESSAGES = {
   cannot_remove_self: 'You cannot remove yourself.',
   last_admin: 'You cannot remove the last admin.',
   bad_request: 'The request was not understood. Reload the page and try again.',
-  invalid_json: 'The request was not understood. Reload the page and try again.'
+  invalid_json: 'The request was not understood. Reload the page and try again.',
+  conflict: 'Someone else changed this article. Reload to see their version.',
+  invalid_slug: 'Check the address: use lowercase letters, numbers and single hyphens only.',
+  blocked: 'Fix the items marked as blocking, then publish.',
+  invalid_at: 'That publish time is not valid.',
+  scheduled_live: 'A live article cannot be scheduled. Publish it now instead.',
+  live: 'Unpublish the article before deleting it.'
 };
 
 export function errorMessage(err) {
   const code = err?.code, status = err?.status;
   if (code === 'invalid_doc' && Array.isArray(err.messages) && err.messages.length) return err.messages.join(' ');
+  if (code === 'invalid_slug' && typeof err.data?.message === 'string' && err.data.message) return err.data.message;
   if (code && MESSAGES[code]) return MESSAGES[code];
   if (status === 429) return MESSAGES.rate_limited;
   if (status === 401) return MESSAGES.unauthorized;

@@ -1,0 +1,155 @@
+/*
+ * The article fields around the body: title, summary, "In short" points (main column) and address,
+ * author, publish date, topics (side column). read() returns the form values; onChange fires on any edit.
+ */
+import { h, mount } from '../lib/dom.js';
+import { LIMITS, validateSlug } from '../../shared/article-rules.js';
+import { addTopics, authorOptions, SlugFollow } from '../lib/doc.js';
+
+export function createFields({ form, slug, published, liveSlug, onChange }) {
+  const follow = new SlugFollow({ slug, title: form.title, published });
+  let tags = [...form.tags];
+  const changed = () => onChange();
+
+  // ---- title and summary
+  const title = h('input', { id: 'f-title', class: 'input--title', type: 'text', maxlength: String(LIMITS.title), value: form.title, autocomplete: 'off', required: true });
+  const summary = h('textarea', { id: 'f-summary', rows: '3', maxlength: String(LIMITS.description), 'aria-describedby': 'f-summary-count' });
+  summary.value = form.description;
+  const summaryCount = h('p', { id: 'f-summary-count', class: 'hint' });
+  const countSummary = () => { summaryCount.textContent = `${summary.value.trim().length} characters. 120 to 160 works best in search results.`; };
+  countSummary();
+
+  // ---- address (slug)
+  const slugInput = h('input', { id: 'f-slug', type: 'text', maxlength: String(LIMITS.slug), value: slug, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'f-slug-url f-slug-err' });
+  const slugUrl = h('p', { id: 'f-slug-url', class: 'hint' });
+  const slugErr = h('p', { id: 'f-slug-err', class: 'hint status--err', 'aria-live': 'polite' });
+  const showUrl = () => {
+    const s = slugInput.value;
+    mount(slugUrl, 'Address: ', h('code', null, `/insights/${s}/`));
+    if (liveSlug && liveSlug !== s) slugUrl.append(h('span', { class: 'sub' }, `Live now at /insights/${liveSlug}/. Publishing moves it and redirects the old address.`));
+    slugErr.textContent = validateSlug(s) || '';
+  };
+  showUrl();
+
+  title.addEventListener('input', () => {
+    const next = follow.onTitle(title.value);
+    if (next != null && next !== slugInput.value) { slugInput.value = next; showUrl(); }
+    changed();
+  });
+  summary.addEventListener('input', () => { countSummary(); changed(); });
+  slugInput.addEventListener('input', () => { follow.onSlug(slugInput.value); showUrl(); changed(); });
+
+  // ---- author and date
+  const author = h('select', { id: 'f-author' });
+  const setAuthors = (editors) => {
+    const current = author.value || form.author;
+    mount(author, authorOptions(editors, current).map((n) => h('option', { value: n }, n)));
+    author.value = current || 'Hobia';
+  };
+  setAuthors([]);
+  author.addEventListener('change', changed);
+  const date = h('input', { id: 'f-date', type: 'date', value: form.date, required: true });
+  date.addEventListener('change', changed);
+  date.addEventListener('input', changed);
+
+  // ---- topics as chips
+  const chipList = h('ul', { class: 'chips', 'aria-label': 'Topics' });
+  const topicInput = h('input', { id: 'f-topic', type: 'text', maxlength: String(LIMITS.tag * 3), autocomplete: 'off', 'aria-describedby': 'f-topic-help' });
+  const topicHelp = h('p', { id: 'f-topic-help', class: 'hint', 'aria-live': 'polite' });
+  const topicHint = () => `Press Enter or type a comma to add. ${tags.length} of ${LIMITS.tags}.`;
+  function renderChips() {
+    mount(chipList, tags.map((t, i) => h('li', { class: 'chipx' }, h('span', null, t),
+      h('button', { type: 'button', class: 'chipx__x', 'aria-label': `Remove topic ${t}`, onclick: () => {
+        tags = tags.filter((_, j) => j !== i);
+        renderChips(); topicHelp.textContent = topicHint(); changed();
+        (chipList.querySelectorAll('button')[Math.min(i, tags.length - 1)] || topicInput).focus();
+      } }, '×'))));
+    topicInput.disabled = tags.length >= LIMITS.tags;
+  }
+  function commitTopics(refocus = true) {
+    if (!topicInput.value.trim()) return;
+    const r = addTopics(tags, topicInput.value);
+    const grew = r.list.length !== tags.length;
+    tags = r.list;
+    topicInput.value = '';
+    renderChips();
+    topicHelp.textContent = r.error || topicHint();
+    if (grew) changed();
+    if (refocus && !topicInput.disabled) topicInput.focus();
+  }
+  topicInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); commitTopics(); }
+    else if (e.key === 'Backspace' && !topicInput.value && tags.length) chipList.querySelector('li:last-child button')?.focus();
+  });
+  topicInput.addEventListener('input', () => { if (topicInput.value.includes(',')) commitTopics(); });
+  topicInput.addEventListener('blur', () => commitTopics(false));
+  renderChips();
+  topicHelp.textContent = topicHint();
+
+  // ---- "In short" points
+  const pointsList = h('ol', { class: 'points' });
+  const addPoint = h('button', { class: 'btn btn--ghost btn--sm', type: 'button', onclick: () => {
+    const input = pointRow('');
+    syncPoints();
+    input.focus();
+  } }, 'Add a point');
+  function pointRow(value) {
+    const n = pointsList.children.length + 1;
+    const input = h('input', { type: 'text', maxlength: String(LIMITS.takeaway), value, autocomplete: 'off', 'aria-label': `In short, point ${n}` });
+    input.addEventListener('input', changed);
+    const li = h('li', { class: 'points__row' }, input,
+      h('button', { type: 'button', class: 'btn btn--ghost btn--sm', 'aria-label': `Remove point ${n}`, onclick: () => {
+        const rows = [...pointsList.children], idx = rows.indexOf(li);
+        li.remove(); syncPoints(); changed();
+        (pointsList.children[Math.min(idx, pointsList.children.length - 1)]?.querySelector('input') || addPoint).focus();
+      } }, 'Remove'));
+    pointsList.append(li);
+    return input;
+  }
+  function syncPoints() {
+    [...pointsList.children].forEach((li, i) => {
+      li.querySelector('input').setAttribute('aria-label', `In short, point ${i + 1}`);
+      li.querySelector('button').setAttribute('aria-label', `Remove point ${i + 1}`);
+    });
+    addPoint.disabled = pointsList.children.length >= LIMITS.takeaways;
+  }
+  form.takeaways.forEach((t) => pointRow(t));
+  syncPoints();
+
+  // ---- server-side messages (400 invalid_doc / invalid_slug)
+  const problems = h('div', { class: 'problems', role: 'alert', hidden: true });
+  function showProblems(messages) {
+    const list = (messages || []).filter(Boolean);
+    problems.hidden = !list.length;
+    mount(problems, list.length ? [h('p', null, h('strong', null, 'The article could not be saved:')), h('ul', null, list.map((m) => h('li', null, m)))] : []);
+  }
+  const showSlugError = (msg) => { slugErr.textContent = msg || validateSlug(slugInput.value) || ''; };
+
+  const field = (id, labelText, control, ...rest) => h('div', { class: 'field' }, h('label', { for: id }, labelText), control, ...rest);
+
+  const main = h('div', { class: 'fields fields--main' },
+    problems,
+    field('f-title', 'Title', title),
+    field('f-summary', 'Summary', summary, summaryCount),
+    h('fieldset', { class: 'field fieldset' }, h('legend', null, 'In short'),
+      h('p', { class: 'hint' }, `Up to ${LIMITS.takeaways} single-line points shown at the top of the article.`),
+      pointsList, h('div', { class: 'actions' }, addPoint)));
+
+  const side = h('div', { class: 'fields fields--side' },
+    field('f-slug', 'Address', slugInput, slugUrl, slugErr),
+    field('f-author', 'Author', author),
+    field('f-date', 'Publish date', date),
+    h('div', { class: 'field' }, h('label', { for: 'f-topic' }, 'Topics'), chipList, topicInput, topicHelp));
+
+  function read() {
+    return {
+      form: {
+        title: title.value, description: summary.value, date: date.value, author: author.value, tags: [...tags],
+        takeaways: [...pointsList.querySelectorAll('input')].map((i) => i.value)
+      },
+      slug: slugInput.value.trim()
+    };
+  }
+
+  return { main, side, read, setAuthors, showProblems, showSlugError, focusTitle: () => title.focus() };
+}
