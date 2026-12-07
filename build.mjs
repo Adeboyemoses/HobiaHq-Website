@@ -1,55 +1,84 @@
-// Builds the site into dist/.  Usage: node build.mjs [--drafts]
-// --drafts also builds articles marked draft: true (for local preview only; those pages are set to noindex).
+// Builds the site into dist/.  Usage: node build.mjs [--local <export.json>] [--out <dir>]
+// Without --local it fetches the published-article export from EXPORT_URL (Bearer BUILD_TOKEN), retrying 3 times.
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import matter from 'gray-matter';
 import { SITE, shell, esc, abs, iso, fmtDate, rule, eyebrow, pageHead, cta, postCard, crumbsLd } from './src/site.mjs';
 import { pages } from './src/pages.mjs';
 import { renderBody, slugify, bodyStats } from './shared/render.mjs';
 import { articleMarkup } from './shared/article-view.mjs';
 
-const DRAFTS = process.argv.includes('--drafts');
-const OUT = 'dist';
+const argv = process.argv.slice(2);
+const flag = name => { const i = argv.indexOf(name); if (i === -1) return null; if (!argv[i + 1] || argv[i + 1].startsWith('--')) fail(`${name} needs a value`); return argv[i + 1]; };
+const fail = msg => { console.error(`build: ${msg}`); process.exit(1); };
+const OUT = flag('--out') || 'dist';
 const write = (p, s) => { const f = path.join(OUT, p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
 const hash = s => crypto.createHash('sha256').update(s).digest('hex').slice(0, 10);
 
+// ── the export: published articles and redirects ─────────────────────────
+async function loadExport() {
+  const local = flag('--local');
+  if (local) return JSON.parse(fs.readFileSync(local, 'utf8'));
+  const url = process.env.EXPORT_URL || 'https://hobiahq.com/api/admin/export';
+  let delay = Number(process.env.BUILD_RETRY_DELAY_MS ?? 1000), last;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const r = await fetch(url, { headers: { Authorization: `Bearer ${process.env.BUILD_TOKEN || ''}` } });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return await r.json();
+    } catch (e) {
+      last = e; console.error(`build: export fetch attempt ${attempt} of 3 failed: ${e.cause?.code || e.message}`);
+      if (attempt < 3) { await new Promise(res => setTimeout(res, delay)); delay *= 2; }
+    }
+  }
+  return fail(`could not fetch the export from ${url} (${last?.message})`);
+}
+function validateExport(x) {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) fail('the export must be a JSON object');
+  if (!Array.isArray(x.articles)) fail('the export has no "articles" array');
+  if (!Array.isArray(x.redirects)) fail('the export has no "redirects" array');
+  x.articles.forEach((a, i) => { for (const k of ['slug', 'title', 'description', 'date']) if (!a || !a[k]) fail(`article #${i + 1}${a?.slug ? ` (${a.slug})` : ''} is missing "${k}"`); });
+  x.redirects.forEach((r, i) => { for (const k of ['from', 'to']) if (typeof r?.[k] !== 'string' || !r[k].startsWith('/insights/') || /\s/.test(r[k])) fail(`redirect #${i + 1} "${k}" must be a path starting with /insights/ (got ${JSON.stringify(r?.[k])})`); });
+}
+const exported = await loadExport();
+validateExport(exported);
+
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.cpSync('public', OUT, { recursive: true });
+// For the deploy workflow, which posts it back as asOf. Kept outside dist.
+if (exported.generated_at != null) { fs.mkdirSync('.build', { recursive: true }); fs.writeFileSync('.build/export-generated-at', String(exported.generated_at)); }
 
 // ── assets, with a content hash in the file name so they can be cached for a year ──
 const css = fs.readFileSync('src/styles.css', 'utf8'), js = fs.readFileSync('src/app.js', 'utf8');
 const assets = { css: `styles.${hash(css)}.css`, js: `app.${hash(js)}.js` };
 write(`assets/${assets.css}`, css); write(`assets/${assets.js}`, js);
+write('admin/site.css', css);   // the editor preview uses the live stylesheet
 
 // ── articles ─────────────────────────────────────────────────────────────
-const dir = 'content/insights';
-const all = fs.readdirSync(dir).filter(f => f.endsWith('.md')).map(f => {
-  const { data, content } = matter(fs.readFileSync(path.join(dir, f), 'utf8'));
-  const slug = slugify(f.replace(/\.md$/, '').replace(/^\d{4}-\d{2}-\d{2}-/, ''));
-  for (const k of ['title', 'description', 'date']) if (!data[k]) throw new Error(`${f}: missing "${k}" in the front matter`);
-  const { words, minutes } = bodyStats(content);
-  return { ...data, slug, path: `/insights/${slug}/`, md: content.trim(), html: renderBody(content), words, minutes,
-    author: data.author || 'Hobia', tags: data.tags || [], takeaways: data.takeaways || [], updated: data.updated || data.date, draft: Boolean(data.draft) };
+const all = exported.articles.map(a => {
+  const slug = slugify(a.slug);
+  const { words, minutes } = bodyStats(a.body || '');
+  return { ...a, slug, path: `/insights/${slug}/`, md: String(a.body || '').trim(), html: renderBody(a.body || ''), words, minutes,
+    author: a.author || 'Hobia', tags: a.tags || [], takeaways: a.takeaways || [], updated: a.updated || a.date, cover: a.cover?.key ? a.cover : null, noindex: Boolean(a.noindex) };
 }).sort((a, b) => new Date(b.date) - new Date(a.date));
-const posts = all.filter(p => !p.draft);            // what the public site and every index lists
-const built = DRAFTS ? all : posts;                 // what gets a page in this build
 const slugs = new Set(); for (const p of all) { if (slugs.has(p.slug)) throw new Error(`two articles share the address ${p.path}`); slugs.add(p.slug); }
+const built = all;                                  // every exported article gets a page
+const posts = all.filter(p => !p.noindex);          // what the feed, sitemap, list and llms files carry
 
 const postMd = p => `# ${p.title}\n\n> ${p.description}\n\nBy ${p.author} · ${fmtDate(p.date)} · ${abs(p.path)}\n\n${p.takeaways.length ? `## In short\n\n${p.takeaways.map(t => `- ${t}`).join('\n')}\n\n` : ''}${p.md}\n`;
 
-const articlePage = (p, i, list) => {
-  const newer = list[i - 1], older = list[i + 1];
+const articlePage = (p) => {
+  const i = posts.indexOf(p), newer = i > 0 ? posts[i - 1] : undefined, older = i >= 0 ? posts[i + 1] : undefined;
   const personal = p.author !== 'Hobia' && p.author !== 'Hobia team';
-  return { path: p.path, title: p.title, description: p.description, type: 'article', image: `/assets/og/${p.slug}.png`, noindex: p.draft, ldType: 'WebPage',
+  return { path: p.path, title: p.title, description: p.description, type: 'article', image: p.cover ? `/media/${p.cover.key}` : `/assets/og/${p.slug}.png`, imageWidth: p.cover ? p.cover.width : undefined, imageHeight: p.cover ? p.cover.height : undefined, canonical: p.canonical || undefined, noindex: p.noindex, ldType: 'WebPage',
     head: `<meta property="article:published_time" content="${iso(p.date)}">\n<meta property="article:modified_time" content="${iso(p.updated)}">\n<meta name="author" content="${esc(p.author)}">\n${p.tags.map(t => `<meta property="article:tag" content="${esc(t)}">`).join('\n')}\n<link rel="alternate" type="text/markdown" href="/insights/${p.slug}.md">`,
     graph: [crumbsLd([['Home', '/'], ['Insights', '/insights/'], [p.title, p.path]]), {
       '@type': 'BlogPosting', '@id': abs(p.path) + '#article', mainEntityOfPage: { '@id': abs(p.path) + '#webpage' }, headline: p.title, description: p.description,
       datePublished: iso(p.date), dateModified: iso(p.updated), inLanguage: 'en', wordCount: p.words, keywords: p.tags.join(', '), isAccessibleForFree: true,
-      image: abs(`/assets/og/${p.slug}.png`), url: abs(p.path),
+      image: abs(p.cover ? `/media/${p.cover.key}` : `/assets/og/${p.slug}.png`), url: abs(p.path),
       author: personal ? { '@type': 'Person', name: p.author, worksFor: { '@id': abs('/#organization') } } : { '@id': abs('/#organization') },
       publisher: { '@id': abs('/#organization') } }],
-    body: `${articleMarkup({ ...p, body: p.md }, { slug: p.slug, updated: p.updated, draft: p.draft })}
+    body: `${articleMarkup({ ...p, body: p.md }, { slug: p.slug, updated: p.updated })}
 ${newer || older ? `<section class="sec sec--white"><div class="wrap">${rule}${eyebrow('Keep reading')}<div class="g3 posts">${[newer, older].filter(Boolean).map(postCard).join('')}</div></div></section>` : ''}
 ${cta('Want to talk about this?', 'Investors, partners and press can reach us directly.')}` };
 };
@@ -57,9 +86,9 @@ ${cta('Want to talk about this?', 'Investors, partners and press can reach us di
 const listPage = { path: '/insights/', title: 'Insights', description: 'Notes from Hobia on building software for African commerce: what we are learning from shops, restaurants and the people who run them.', ldType: 'CollectionPage',
   graph: [crumbsLd([['Home', '/'], ['Insights', '/insights/']]), { '@type': 'Blog', '@id': abs('/insights/#blog'), name: 'Hobia Insights', url: abs('/insights/'), publisher: { '@id': abs('/#organization') }, blogPost: posts.map(p => ({ '@type': 'BlogPosting', headline: p.title, url: abs(p.path), datePublished: iso(p.date) })) }],
   body: `${pageHead('Insights', 'What we are learning.', 'Notes on building software for African commerce, from the counter up.')}
-<section class="sec"><div class="wrap">${(DRAFTS ? all : posts).length ? `<div class="g3 posts">${(DRAFTS ? all : posts).map(postCard).join('')}</div>` : `<div class="card note"><h2>The first article is on its way.</h2><p>We publish when we have something worth your time. The <a href="/insights/feed.xml">feed</a> will carry it when it lands.</p></div>`}</div></section>` };
+<section class="sec"><div class="wrap">${posts.length ? `<div class="g3 posts">${posts.map(postCard).join('')}</div>` : `<div class="card note"><h2>The first article is on its way.</h2><p>We publish when we have something worth your time. The <a href="/insights/feed.xml">feed</a> will carry it when it lands.</p></div>`}</div></section>` };
 
-const allPages = [...pages(posts), listPage, ...built.map((p, i) => articlePage(p, i, built))];
+const allPages = [...pages(posts), listPage, ...built.map(articlePage)];
 for (const pg of allPages) write(pg.path.endsWith('/') ? pg.path + 'index.html' : pg.path, shell(pg, assets));
 for (const p of built) write(`insights/${p.slug}.md`, postMd(p));
 
@@ -141,7 +170,13 @@ ${lines.map((l, i) => `<path fill="#F3F6F5" d="${outline(f600, l, 80, y0 + i * s
 <path fill="#4CC9A0" d="${outline(f400, label, 80, 566, 24, 0.01)}"/><path d="M1000 630V470a60 60 0 0 1 120 0V630z" fill="#4CC9A0"/></svg>`;
     return new Resvg(svg, { fitTo: { mode: 'width', value: 1200 } }).render().asPng(); };
   write('assets/og/default.png', og('We build the software African businesses run on.', SITE.descriptor));
-  for (const p of built) write(`assets/og/${p.slug}.png`, og(p.title, 'hobiahq.com/insights'));
-} catch (e) { console.warn('share images skipped:', e.message); if (fs.existsSync('public/assets/og/default.png')) for (const p of built) fs.copyFileSync('public/assets/og/default.png', path.join(OUT, `assets/og/${p.slug}.png`)); }
+  for (const p of built.filter(p => !p.cover)) write(`assets/og/${p.slug}.png`, og(p.title, 'hobiahq.com/insights'));
+} catch (e) { console.warn('share images skipped:', e.message); if (fs.existsSync('public/assets/og/default.png')) for (const p of built.filter(p => !p.cover)) fs.copyFileSync('public/assets/og/default.png', path.join(OUT, `assets/og/${p.slug}.png`)); }
 
-console.log(`built ${allPages.length} pages, ${posts.length} published article(s), ${all.length - posts.length} draft(s)${DRAFTS ? ' (drafts included in this build)' : ''} -> ${OUT}/`);
+// ── redirects from the export, after public/_redirects ───────────────────
+if (exported.redirects.length) {
+  const f = path.join(OUT, '_redirects'), cur = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+  fs.writeFileSync(f, (cur && !cur.endsWith('\n') ? cur + '\n' : cur) + exported.redirects.map(r => `${r.from} ${r.to} 301`).join('\n') + '\n');
+}
+
+console.log(`built ${allPages.length} pages, ${posts.length} listed article(s), ${all.length - posts.length} noindex -> ${OUT}/`);

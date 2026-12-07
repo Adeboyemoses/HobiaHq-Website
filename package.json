@@ -7,8 +7,7 @@
   "scripts": {
     "test": "node --disable-warning=ExperimentalWarning --test tests/",
     "build": "node build.mjs",
-    "build:drafts": "node build.mjs --drafts",
-    "preview": "node build.mjs --drafts && wrangler pages dev dist",
+    "dev": "node build.mjs --local tests/fixtures/export.json && wrangler pages dev dist",
     "deploy": "node build.mjs && wrangler pages deploy dist"
   },
   "engines": {

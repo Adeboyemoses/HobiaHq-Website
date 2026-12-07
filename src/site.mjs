@@ -68,15 +68,15 @@ export const shell = (page, assets) => {
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(page.description)}">
 ${page.noindex ? '<meta name="robots" content="noindex, follow">' : '<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">'}
-<link rel="canonical" href="${abs(page.path)}">
+<link rel="canonical" href="${esc(page.canonical || abs(page.path))}">
 <meta property="og:site_name" content="${SITE.name}">
 <meta property="og:type" content="${page.type || 'website'}">
 <meta property="og:title" content="${esc(page.title)}">
 <meta property="og:description" content="${esc(page.description)}">
 <meta property="og:url" content="${abs(page.path)}">
 <meta property="og:image" content="${image}">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
+<meta property="og:image:width" content="${page.imageWidth || 1200}">
+<meta property="og:image:height" content="${page.imageHeight || 630}">
 <meta property="og:locale" content="${SITE.locale}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${esc(page.title)}">
