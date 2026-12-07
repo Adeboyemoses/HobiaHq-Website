@@ -14,7 +14,7 @@ import { api, uploadImage } from '../api.js';
 import { errorMessage } from '../lib/errors.js';
 import { h, mount, statusLine } from '../lib/dom.js';
 import { articleApi } from '../lib/ids.js';
-import { formFromDoc, docFromForm } from '../lib/doc.js';
+import { formFromDoc, docFromForm, sendableDoc } from '../lib/doc.js';
 import { initialSave, reduceSave, saveStatus } from '../lib/savestate.js';
 import { reconcileLostSave, unsavedText } from '../lib/recover.js';
 import { checklist, validateCanonical } from '../../shared/article-rules.js';
@@ -112,6 +112,9 @@ export async function renderEditor(main, ctx, id) {
     const { form, slug, cover } = fields.read();
     return { doc: docFromForm({ ...base, cover }, { ...form, ...seo.read() }, getMarkdown(editor)), slug };
   };
+  // What would go to the server: an invalid typed canonical is replaced by the stored one (see sendableDoc).
+  const storedCanonical = () => article.working?.canonical ?? null;
+  const sentState = () => { const c = current(); return { doc: sendableDoc(c.doc, storedCanonical()), slug: c.slug }; };
   savedSnap = JSON.stringify(current());
 
   // ---- publish panel
@@ -209,7 +212,7 @@ export async function renderEditor(main, ctx, id) {
     else dispatch({ type: 'edit' });
     schedulePanel();
     clearTimeout(timer);
-    if (save.dirty) timer = setTimeout(autosave, AUTOSAVE_MS);
+    if (save.dirty && JSON.stringify(sentState()) !== savedSnap) timer = setTimeout(autosave, AUTOSAVE_MS);
   }
 
   function enqueue(fn) {
@@ -219,19 +222,17 @@ export async function renderEditor(main, ctx, id) {
   }
 
   const canonicalBad = () => Boolean(validateCanonical(current().doc.canonical));
-  const CANON_MSG = 'Not saved: the original address must start with https:// (or be empty). Your changes are still here.';
+  const CANON_MSG = 'The original address must start with https:// (or be empty) before this can be previewed or published. Your other changes are saved.';
 
   function autosave() {
-    if (canonicalBad()) return;
     if (!save.dirty || save.conflict || !save.retry || !ctx.alive()) return;
-    enqueue(() => (save.dirty && !save.conflict && save.retry ? doSave(false) : true));
+    enqueue(() => (save.dirty && !save.conflict && save.retry && JSON.stringify(sentState()) !== savedSnap ? doSave(false) : true));
   }
 
   async function doSave(makeVersion) {
     if (save.conflict || !ctx.alive()) return false;
     clearTimeout(timer);
-    const { doc, slug } = current();
-    if (validateCanonical(doc.canonical)) { status.show(CANON_MSG, 'err'); return false; }
+    const { doc, slug } = sentState();
     const snap = JSON.stringify({ doc, slug });
     const sentToken = save.token;
     dispatch({ type: 'start' });
@@ -242,7 +243,8 @@ export async function renderEditor(main, ctx, id) {
       fields.showProblems([]);
       fields.showSlugError(null);
       if (save.dirty && JSON.stringify(current()) === savedSnap) dispatch({ type: 'clean' });
-      if (save.dirty) timer = setTimeout(autosave, AUTOSAVE_MS);
+      if (!save.dirty && JSON.stringify(current()) !== savedSnap) dispatch({ type: 'edit' });   // a typed canonical that cannot be saved yet
+      if (save.dirty && JSON.stringify(sentState()) !== savedSnap) timer = setTimeout(autosave, AUTOSAVE_MS);
       refreshPanel();
       return true;
     };
@@ -279,6 +281,7 @@ export async function renderEditor(main, ctx, id) {
 
   function publish() {
     if (save.conflict) return;
+    if (canonicalBad()) { pubStatus.show(`Not published. ${CANON_MSG}`, 'err'); return; }
     publishBtn.disabled = true;
     pubStatus.show('Saving before publishing...');
     enqueue(async () => {

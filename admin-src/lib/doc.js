@@ -1,5 +1,5 @@
 /* Mapping between an ArticleDoc and the editor form, plus the small rules the fields follow. */
-import { LIMITS } from '../../shared/article-rules.js';
+import { LIMITS, validateCanonical } from '../../shared/article-rules.js';
 
 /** Same rule as slugify in shared/render.mjs (copied so the admin bundle does not pull in marked). */
 export const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -78,3 +78,11 @@ export function docFromForm(base, form, body) {
 }
 
 export const sameDoc = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * The doc to send to the server. An invalid typed canonical is swapped for the stored one (the last value the
+ * server returned), so everything else still saves and the stored value is neither erased nor changed.
+ */
+export function sendableDoc(doc, storedCanonical) {
+  return validateCanonical(doc.canonical) ? { ...doc, canonical: storedCanonical ?? null } : doc;
+}

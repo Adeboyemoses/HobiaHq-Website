@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { meter, TITLE_RANGE, SUMMARY_RANGE } from '../shared/seo-meter.js';
 import { checklist, validateCanonical } from '../shared/article-rules.js';
-import { formFromDoc, docFromForm } from '../admin-src/lib/doc.js';
+import { formFromDoc, docFromForm, sendableDoc } from '../admin-src/lib/doc.js';
 import { unsavedText } from '../admin-src/lib/recover.js';
 import { searchResult, shareCard } from '../admin-src/editor/seo.js';
 
@@ -94,4 +94,28 @@ test('share card preview: cover from /media or a placeholder', () => {
   assert.equal(shareCard({ title: 'T', description: 'D', cover: null }).image, null);
   assert.equal(shareCard({ title: 'T', description: 'D', cover: { key: '../x' } }).image, null);
   assert.equal(shareCard({ title: 'T', description: 'D', cover: null }).placeholder, 'The cover photo will appear here');
+});
+
+test('sendableDoc: an invalid typed canonical is replaced by the stored one, the rest still saves', () => {
+  const stored = doc({ canonical: 'https://stored.example/x' });
+  const typed = docFromForm(stored, { ...formFromDoc(stored), canonical: 'http://typo' }, 'a brand new body');
+  const sent = sendableDoc(typed, stored.canonical);
+  assert.equal(sent.canonical, 'https://stored.example/x');
+  assert.equal(sent.body, 'a brand new body');
+  assert.equal(typed.canonical, 'http://typo');   // the raw value stays in the editor's own state
+  assert.match(unsavedText(typed, 's'), /Canonical address: http:\/\/typo/);
+});
+
+test('sendableDoc: stored null stays null; a valid or empty canonical is sent as typed', () => {
+  const base = doc({ canonical: null });
+  const typed = docFromForm(base, { ...formFromDoc(base), canonical: 'nope' }, 'b');
+  assert.equal(sendableDoc(typed, null).canonical, null);
+  assert.equal(sendableDoc(typed, undefined).canonical, null);
+  const ok = docFromForm(base, { ...formFromDoc(base), canonical: 'https://ok.example' }, 'b');
+  assert.equal(sendableDoc(ok, null).canonical, 'https://ok.example');
+  const empty = docFromForm(doc({ canonical: 'https://old' }), { ...formFromDoc(base), canonical: '' }, 'b');
+  assert.equal(sendableDoc(empty, 'https://old').canonical, null);
+  // two typos in a row send the same doc, so there is nothing new to save and no retry loop
+  const t2 = docFromForm(base, { ...formFromDoc(base), canonical: 'nope2' }, 'b');
+  assert.equal(JSON.stringify(sendableDoc(typed, null)), JSON.stringify(sendableDoc(t2, null)));
 });

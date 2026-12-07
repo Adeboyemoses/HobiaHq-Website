@@ -57,7 +57,7 @@ export function createSeo({ slugField, canonical, noindex, onChange }) {
   const canonicalInput = h('input', { id: 'f-canonical', type: 'url', maxlength: '2000', value: canonical || '', autocomplete: 'off', spellcheck: 'false', placeholder: 'https://', 'aria-describedby': 'f-canonical-help f-canonical-err' });
   const canonicalErr = h('p', { id: 'f-canonical-err', class: 'hint status--err', 'aria-live': 'polite' });
   const showCanonical = () => {
-    canonicalErr.textContent = validateCanonical(canonicalInput.value) ? 'Not saved yet: the address must start with https://. Publishing is blocked until it is fixed or emptied.' : '';
+    canonicalErr.textContent = validateCanonical(canonicalInput.value) ? 'Your other changes are saved. The original address is not saved until it is a valid https address. Publishing is blocked until it is fixed or emptied.' : '';
   };
   showCanonical();
   canonicalInput.addEventListener('input', () => { showCanonical(); onChange(); });
