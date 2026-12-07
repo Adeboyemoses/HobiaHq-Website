@@ -531,3 +531,53 @@ test('cancelling a schedule (unpublish) returns the article to a draft, off the 
     assert.equal((await buildExport(env, new Date(Date.now()))).articles.length, 0);
   } finally { Date.now = real; }
 });
+
+test('restore puts the old doc in working, leaves live unchanged, and a later publish makes it live', async () => {
+  const env = env0();
+  const a = await ready(env, 'First');
+  const p1 = await pub(env, a);                                 // live = First, version 'publish'
+  const s2 = await saveArticle(env, a.id, { doc: doc({ title: 'Second' }), slug: a.slug, expectedUpdatedAt: p1.updated_at, editor: ED, makeVersion: true });
+  const p2 = await pub(env, s2);                                // live = Second
+  const oldest = (await listVersions(env, a.id)).at(-1);          // the first publish: title First
+  assert.equal(oldest.kind, 'publish');
+  const r = await restoreVersion(env, a.id, oldest.id, ED, p2.updated_at);
+  assert.equal(r.working.title, 'First', 'working has the old doc');
+  assert.equal(r.live.title, 'Second', 'live is untouched');
+  assert.equal(r.status, 'live');
+  assert.equal(r.live.slug, p2.live.slug);
+  const again = await getArticle(env, a.id);
+  assert.equal(again.live.title, 'Second');
+  assert.equal((await buildExport(env, new Date())).articles[0].title, 'Second', 'the public export still shows the live copy');
+  const p3 = await pub(env, r);
+  assert.equal(p3.live.title, 'First', 'a later publish makes the restored doc live');
+  assert.equal((await buildExport(env, new Date())).articles[0].title, 'First');
+});
+
+test('restore with a stale expectedUpdatedAt gives ConflictError and changes nothing', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const p = await pub(env, a);
+  const edited = await save(env, p, { title: 'Newer' });
+  const v = (await listVersions(env, a.id))[0];
+  const before = await getArticle(env, a.id);
+  await assert.rejects(restoreVersion(env, a.id, v.id, ED, p.updated_at), ConflictError);
+  const after = await getArticle(env, a.id);
+  assert.deepEqual(after, before, 'working, live and token all unchanged');
+  assert.equal(after.working.title, 'Newer');
+  assert.equal(after.updated_at, edited.updated_at);
+});
+
+test('restoring a version of another article is refused (404), and changes nothing', async () => {
+  const env = env0();
+  const a = await ready(env, 'A');
+  const b = await ready(env, 'B');
+  const pa = await pub(env, a);
+  const pb = await pub(env, b);
+  const vOfA = (await listVersions(env, a.id))[0];
+  assert.equal(await restoreVersion(env, b.id, vOfA.id, ED, pb.updated_at), null);
+  assert.equal((await getArticle(env, b.id)).working.title, 'B');
+  assert.equal((await getArticle(env, b.id)).updated_at, pb.updated_at);
+  const res = await restorePost({ request: req('x', { versionId: vOfA.id, expectedUpdatedAt: pb.updated_at }), env, data: { editor: ED }, params: { id: b.id } });
+  assert.equal(res.status, 404);
+  assert.equal((await getArticle(env, a.id)).updated_at, pa.updated_at);
+});

@@ -17,15 +17,20 @@ import { articleApi } from '../lib/ids.js';
 import { scheduleAt, formatScheduled, toLocalInputs, stillSchedulable, SCHEDULE_PASSED_MESSAGE } from '../lib/time.js';
 import { formFromDoc, docFromForm, sendableDoc } from '../lib/doc.js';
 import { initialSave, reduceSave, saveStatus } from '../lib/savestate.js';
-import { reconcileLostSave, unsavedText } from '../lib/recover.js';
+import { reconcileLostSave, unsavedText, stableJson } from '../lib/recover.js';
+import { restoredMatches } from '../lib/history.js';
 import { checklist, validateCanonical } from '../../shared/article-rules.js';
 import { createBodyEditor, getMarkdown } from '../editor/tiptap.js';
 import { createToolbar } from '../editor/toolbar.js';
 import { createFields } from '../editor/fields.js';
 import { createSeo } from '../editor/seo.js';
+import { createHistory } from '../editor/history.js';
 
 const AUTOSAVE_MS = 2000;
+const LOCKED_RESTORE = 'Someone else changed this article. Close this and copy your changes.';
 const TIME_ZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } })();
+// A live copy is the doc plus the address and the date it went live; the draft has neither of those.
+const liveDoc = ({ slug, updated, ...doc }) => doc;
 const STATUS = { draft: 'Draft', scheduled: 'Scheduled', live: 'Live' };
 
 const DEPLOY_NOTE = {
@@ -46,12 +51,19 @@ function previewDocument(articleHtml) {
     '<title>Preview</title><link rel="stylesheet" href="/admin/site.css"></head><body><main id="main">' + articleHtml + '</main></body></html>';
 }
 
+// After a restore the editor is rebuilt from the server's answer (every field, the cover, the body, the token and
+// the save state start fresh): the old view is torn down by ctx.reload() and this hands the new one its article.
+let handoff = null;
+
 export async function renderEditor(main, ctx, id) {
   mount(main, h('div', { class: 'pagehead' }, h('h1', { tabindex: '-1' }, 'Edit article')), h('p', { class: 'muted' }, 'Loading the article.'));
 
   let article;
+  const handed = handoff && handoff.id === id ? handoff : null;
+  handoff = null;
   try {
-    ({ article } = await api(articleApi(id)));
+    if (handed) article = handed.article;
+    else ({ article } = await api(articleApi(id)));
   } catch (err) {
     if (!ctx.alive() || err.status === 401) return;
     if (err.status === 404) { notFoundView(main); return; }
@@ -88,6 +100,7 @@ export async function renderEditor(main, ctx, id) {
   const conflictBox = h('section', { class: 'panel conflict', hidden: true, 'aria-labelledby': 'conflict-h' });
   const saveBtn = h('button', { class: 'btn btn--green', type: 'button', onclick: () => saveNow() }, 'Save');
   const previewBtn = h('button', { class: 'btn btn--ghost', type: 'button', onclick: () => openPreview() }, 'Preview');
+  const historyBtn = h('button', { class: 'btn btn--ghost', type: 'button', onclick: () => historyView.open(historyBtn) }, 'History');
 
   const fields = createFields({
     form: formFromDoc(base), slug: article.slug,
@@ -122,6 +135,7 @@ export async function renderEditor(main, ctx, id) {
   // ---- publish panel
   const chip = h('span', { class: 'chip' });
   const liveLine = h('p', { class: 'hint' });
+  const changesLine = h('p', { class: 'hint', hidden: true }, 'The draft has changes that are not on the site yet. Publish to put them live.');
   const checks = h('ul', { class: 'checks', id: 'pub-checks', 'aria-label': 'Before publishing' });
   const publishBtn = h('button', { class: 'btn btn--green', type: 'button', 'aria-describedby': 'pub-checks pub-status', onclick: () => publish() }, 'Publish');
   const pubStatus = statusLine();
@@ -156,6 +170,7 @@ export async function renderEditor(main, ctx, id) {
       const path = `/insights/${article.live.slug}/`;
       mount(liveLine, 'On the site at ', h('a', { href: path, target: '_blank', rel: 'noopener' }, path));
     } else mount(liveLine, 'Not on the site.');
+    changesLine.hidden = !(article.live && stableJson(liveDoc(article.live)) !== stableJson(article.working));
     const { doc, slug } = current();
     seo.update({ title: doc.title, description: doc.description, slug, cover: doc.cover });
     const { blocking, warnings } = checklist(doc);
@@ -428,6 +443,42 @@ export async function renderEditor(main, ctx, id) {
     close.focus();
   }
 
+  // ---- version history: restore
+  const RESTORE_NOT_DONE = 'Not restored. Nothing was changed.';
+  const historyView = createHistory({
+    id, call, timeZone: TIME_ZONE, previewDocument, locked: () => save.conflict,
+    getSlug: () => fields.read().slug,
+    onRestore: (versionId, versionDoc) => enqueue(async () => {
+      // Same queue as autosave and Publish, so none of them can interleave with the restore.
+      if (save.conflict) return { ok: false, message: `${RESTORE_NOT_DONE} ${LOCKED_RESTORE}` };
+      // A typed address that is not valid is never saved, so restoring would silently throw it away.
+      if (canonicalBad()) return { ok: false, message: `${RESTORE_NOT_DONE} The original address must start with https:// (or be empty) first; fix it, then restore.` };
+      // Always a version, even when nothing is unsaved: autosaves leave no version, so this is what makes the current text recoverable.
+      if (!(await doSave(true))) return { ok: false, message: save.conflict ? `${RESTORE_NOT_DONE} ${LOCKED_RESTORE}` : `${RESTORE_NOT_DONE} Your current text could not be saved first, and restoring would replace it.` };
+      const sentToken = save.token;
+      let restored;
+      try {
+        ({ article: restored } = await call(articleApi(id, 'restore'), { method: 'POST', body: { versionId, expectedUpdatedAt: sentToken } }));
+      } catch (err) {
+        if (err.status === 409 && err.code === 'conflict') { enterConflict(); return { ok: false, message: `${RESTORE_NOT_DONE} ${LOCKED_RESTORE}` }; }
+        if (err.status === 404) return { ok: false, message: 'That version is no longer available. Older versions are removed after the last 30.' };
+        if (err.status !== 0) return { ok: false, message: `${RESTORE_NOT_DONE} ${errorMessage(err)}` };
+        // The answer was lost, but the restore may have landed. Ask the server: it holds exactly that version under a new token, or not.
+        let server = null;
+        try { ({ article: server } = await call(articleApi(id))); } catch { /* still offline */ }
+        if (restoredMatches(server, versionDoc, sentToken)) restored = server;
+        else if (server && server.updated_at !== sentToken) { enterConflict(); return { ok: false, message: `${RESTORE_NOT_DONE} ${LOCKED_RESTORE}` }; }
+        else return { ok: false, message: server ? `${RESTORE_NOT_DONE} The connection dropped; try again.` : 'The connection dropped, so it is not known whether the version was restored. Reload the article to check.' };
+      }
+      if (!ctx.alive()) return { ok: true };
+      handoff = { id, article: restored };
+      clearTimeout(timer);
+      ctx.reload();   // rebuilds the editor from the restored article
+      return { ok: true };
+    })
+  });
+  ctx.onLeave(() => historyView.close());
+
   // ---- leaving
   const unsaved = () => save.dirty || save.saving;
   const onBeforeUnload = (e) => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } };
@@ -446,7 +497,7 @@ export async function renderEditor(main, ctx, id) {
   mount(main,
     h('div', { class: 'pagehead editor-head' },
       h('div', null, h('p', { class: 'crumb' }, h('a', { href: '#/' }, 'Articles')), h('h1', { tabindex: '-1' }, 'Edit article')),
-      h('div', { class: 'editor-head__actions' }, h('div', { class: 'savestate' }, status, reloadBtn), previewBtn, saveBtn)),
+      h('div', { class: 'editor-head__actions' }, h('div', { class: 'savestate' }, status, reloadBtn), historyBtn, previewBtn, saveBtn)),
     conflictBox,
     h('div', { class: 'editor-grid', onkeydown: (e) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveNow(); }
@@ -460,6 +511,7 @@ export async function renderEditor(main, ctx, id) {
       h('section', { class: 'panel stack-sm', 'aria-labelledby': 'pub-h' },
         h('div', { class: 'panel__head' }, h('h2', { id: 'pub-h' }, 'Publish'), chip),
         liveLine,
+        changesLine,
         checks,
         h('div', { class: 'actions' }, publishBtn, unpublishBtn),
         unpublishBox,
@@ -473,6 +525,7 @@ export async function renderEditor(main, ctx, id) {
       seo.element)));
 
   refreshPanel();
+  if (handed) pubStatus.show('Restored. Publish to make it live.', 'ok');
 
   // Author choices: everyone on the editors list plus Hobia. A failure keeps the current value only.
   call('/api/admin/editors').then(({ editors }) => { if (ctx.alive()) fields.setAuthors(editors); }).catch(() => {});

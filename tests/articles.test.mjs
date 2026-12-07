@@ -8,6 +8,7 @@ import {
 import { articleMarkup } from '../shared/article-view.mjs';
 import { onRequestPost as previewPost } from '../functions/api/admin/preview.js';
 import { onRequestPut as articlePut, onRequestGet as articleGet, onRequestDelete as articleDelete } from '../functions/api/admin/articles/[id].js';
+import { onRequestGet as versionsGet } from '../functions/api/admin/articles/[id]/versions.js';
 import { onRequestPost as articlesPost, onRequestGet as articlesGet } from '../functions/api/admin/articles/index.js';
 
 const ED = { email: 'ed@hobiahq.com', name: 'Ed', role: 'editor' };
@@ -216,4 +217,23 @@ test('preview and markup escape a hostile slug', async () => {
   const { html } = await res.json();
   assert.ok(!html.includes('<img src=x'));
   assert.ok(html.includes('/insights/preview.md'));
+});
+
+test('versions endpoint: list is newest first and capped at 30; one version is only served for its own article', async () => {
+  const env = env0();
+  let a = await createArticle(env, ED, { title: 'A' });
+  const b = await createArticle(env, ED, { title: 'B' });
+  for (let i = 0; i < 33; i++) {
+    a = await saveArticle(env, a.id, { doc: goodDoc({ title: 'v' + i }), slug: a.slug, expectedUpdatedAt: a.updated_at, editor: ED, makeVersion: true });
+  }
+  const get = (id, q = '') => versionsGet({ request: new Request(`https://x/api/admin/articles/${id}/versions${q}`), env, params: { id } });
+  const list = (await (await get(a.id)).json()).versions;
+  assert.equal(list.length, 30);
+  assert.deepEqual(list.map((v) => v.id), [...list.map((v) => v.id)].sort((x, y) => y - x), 'newest first');
+  assert.deepEqual(Object.keys(list[0]).sort(), ['created_at', 'created_by', 'id', 'kind']);
+  const one = await get(a.id, `?version=${list[0].id}`);
+  assert.equal((await one.json()).doc.title, 'v32');
+  assert.equal((await get(b.id, `?version=${list[0].id}`)).status, 404, 'a version of another article is not served');
+  assert.equal((await get(a.id, '?version=abc')).status, 404);
+  assert.equal((await get('missing')).status, 404);
 });
