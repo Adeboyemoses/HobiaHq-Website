@@ -340,8 +340,9 @@ test('publish handler: blocked 422, invalid_at 400, conflict 409, deploy skipped
       request: req('x', { expectedUpdatedAt: cur.updated_at }), env: denv, data: { editor: ED }, params: p2, waitUntil: (pr) => waited.push(pr)
     });
     assert.equal((await queued.json()).deploy, 'queued');
-    // Changed rule (I1): the trigger is awaited in the request, never handed to waitUntil, so a failure is reported.
-    assert.equal(waited.length, 0);
+    // Changed rule (I1): the trigger is awaited in the request (so a failure is reported) and also kept alive with waitUntil.
+    assert.equal(waited.length, 1);
+    assert.equal(await waited[0], true);
   } finally {
     globalThis.fetch = realFetch; console.error = realErr;
   }
@@ -639,7 +640,8 @@ test('I1: queueDeploy awaits the trigger and reports failure even when waitUntil
   const realFetch = globalThis.fetch, realErr = console.error;
   console.error = () => {};
   const env = { GITHUB_REPO: 'o/r', GITHUB_DEPLOY_TOKEN: 't' };
-  const ctx = (extra = {}) => ({ env, waitUntil: () => assert.fail('waitUntil must not be used'), ...extra });
+  const kept = [];
+  const ctx = (extra = {}) => ({ env, waitUntil: (p) => kept.push(p), ...extra });
   try {
     globalThis.fetch = async () => new Response(null, { status: 204 });
     assert.equal(await queueDeploy(ctx()), 'queued');
@@ -650,6 +652,7 @@ test('I1: queueDeploy awaits the trigger and reports failure even when waitUntil
     globalThis.fetch = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
     assert.equal(await queueDeploy(ctx(), { timeoutMs: 5 }), 'failed', 'a hung GitHub call times out');
     assert.equal(await queueDeploy({ env: {} }), 'skipped', 'not configured');
+    assert.equal(kept.length, 4, 'every configured trigger is also handed to waitUntil');
   } finally { globalThis.fetch = realFetch; console.error = realErr; }
 });
 

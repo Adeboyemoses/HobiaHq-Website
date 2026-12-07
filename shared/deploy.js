@@ -38,13 +38,16 @@ export async function triggerDeploy(env, { timeoutMs = DEPLOY_TIMEOUT_MS } = {})
 
 /**
  * Handler helper: 'skipped' when not configured; otherwise waits for GitHub (about 300 ms) and reports
- * 'queued' or 'failed', so the editor can warn when the site was not rebuilt. Deliberately not handed to
- * waitUntil: that would always answer 'queued' and hide an expired token. Never throws.
+ * 'queued' or 'failed', so the editor can warn when the site was not rebuilt (an expired token, say).
+ * The same promise is also handed to waitUntil, so a client that disconnects mid-call cannot cancel the
+ * trigger. Never throws.
  */
 export async function queueDeploy(context, opts) {
   try {
     if (!deployConfigured(context.env)) return 'skipped';
-    return (await triggerDeploy(context.env, opts)) ? 'queued' : 'failed';
+    const run = triggerDeploy(context.env, opts);
+    if (typeof context.waitUntil === 'function') context.waitUntil(run);
+    return (await run) ? 'queued' : 'failed';
   } catch (e) {
     console.error(`Deploy trigger failed: ${e?.message || e}`);
     return 'failed';
