@@ -9,7 +9,7 @@ compatibility_date = "2026-12-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "hobiahq-admin"
-database_id = "REPLACE_WITH_ID"   # the id from `npx wrangler d1 create`; commit it before the first deploy
+database_id = "0a2c7e84-6fc9-4c04-9254-08ac5c3bb490"   # the id from `npx wrangler d1 create`; commit it before the first deploy
 
 [[r2_buckets]]
 binding = "MEDIA"
@@ -18,9 +18,9 @@ bucket_name = "hobiahq-media"
 # The contact form (functions/api/waitlist.js) uses the WAITLIST_KV namespace that was set up in the
 # dashboard. Copy its id from Settings > Bindings (or `npx wrangler pages download config hobiahq` run in an empty folder),
 # then uncomment this block BEFORE the first deploy from this file, or the form loses its KV binding.
-# [[kv_namespaces]]
-# binding = "WAITLIST_KV"
-# id = "REPLACE_WITH_EXISTING_KV_ID"
+[[kv_namespaces]]
+binding = "WAITLIST_KV"
+id = "60566c9f5baa4f8fabb959980e236f35"
 
 # Non-sensitive settings. Secrets (ADMIN_EMAILS, BUILD_TOKEN, GITHUB_DEPLOY_TOKEN, ZEPTO_TOKEN,
 # TURNSTILE_SECRET) are set in Cloudflare, never here. Do not set ENVIRONMENT.
@@ -28,4 +28,8 @@ bucket_name = "hobiahq-media"
 # RATE_MAX, MAIL_CONFIRM, WAITLIST_WEBHOOK) must be copied here or set again as a Secret before the first deploy.
 [vars]
 GITHUB_REPO = "Adeboyemoses/HobiaHq-Website"
+MAIL_FROM = "noreply@hobiahq.com"
+MAIL_FROM_NAME = "Hobia"
+MAIL_TO = "olubukola.adeboye@hobiahq.com"
+ZEPTO_HOST = "cpaas.zoho.com"
 TURNSTILE_SITE_KEY = "0x4AAAAAAGkff8lc6qA_uWQq"   # public site key, the same one as src/site.mjs
