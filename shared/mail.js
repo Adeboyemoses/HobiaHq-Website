@@ -12,9 +12,22 @@ export function mailReady(env) {
   return Boolean(env.ZEPTO_TOKEN && env.MAIL_FROM);
 }
 
+/** The only hosts the ZeptoMail token may be sent to. A wrong ZEPTO_HOST must fail, not leak the token. */
+export const ZEPTO_HOSTS = ['api.zeptomail.com', 'api.zeptomail.eu', 'api.zeptomail.in'];
+
+/** The configured ZeptoMail host, or null when ZEPTO_HOST is set to something that is not a ZeptoMail host. */
+export function zeptoHost(env) {
+  const host = String(env.ZEPTO_HOST || 'api.zeptomail.com').trim().toLowerCase();
+  return ZEPTO_HOSTS.includes(host) ? host : null;
+}
+
 export async function sendMail(env, { to, subject, html, text, replyTo }) {
   if (!mailReady(env)) return false;
-  const host = env.ZEPTO_HOST || 'api.zeptomail.com';
+  const host = zeptoHost(env);
+  if (!host) {
+    console.error('zeptomail: ZEPTO_HOST is not a ZeptoMail host; not sending');
+    return false;
+  }
   const raw = String(env.ZEPTO_TOKEN).trim();
   const auth = raw.startsWith('Zoho-enczapikey') ? raw : `Zoho-enczapikey ${raw}`;
 

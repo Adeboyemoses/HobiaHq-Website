@@ -27,7 +27,7 @@
  *                      email to the person signing up.
  */
 
-import { sendMail, mailReady, emailShell, esc } from '../../shared/mail.js';
+import { sendMail, mailReady, zeptoHost, emailShell, esc } from '../../shared/mail.js';
 import { verifyTurnstile, TURNSTILE_STATUS } from '../../shared/turnstile.js';
 
 const JSON_HEADERS = {
@@ -289,12 +289,12 @@ export async function onRequestGet({ request, env }) {
 
   const mail = {
     token: Boolean(env.ZEPTO_TOKEN),
-    from: env.MAIL_FROM ? String(env.MAIL_FROM) : null,
-    to: env.MAIL_TO ? String(env.MAIL_TO) : null,
-    host: env.ZEPTO_HOST || 'api.zeptomail.com',
+    from: Boolean(env.MAIL_FROM),
+    to: Boolean(env.MAIL_TO),
+    host_ok: Boolean(zeptoHost(env)),
     confirmation: String(env.MAIL_CONFIRM || '').toLowerCase() !== 'off'
   };
-  mail.ready = mailReady(env);
+  mail.ready = mailReady(env) && mail.host_ok;
   mail.alerting = mail.ready && Boolean(env.MAIL_TO);
 
   const protection = {

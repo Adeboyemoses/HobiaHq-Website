@@ -31,5 +31,4 @@ GITHUB_REPO = "Adeboyemoses/HobiaHq-Website"
 MAIL_FROM = "noreply@hobiahq.com"
 MAIL_FROM_NAME = "Hobia"
 MAIL_TO = "olubukola.adeboye@hobiahq.com"
-ZEPTO_HOST = "cpaas.zoho.com"
 TURNSTILE_SITE_KEY = "0x4AAAAAAGkff8lc6qA_uWQq"   # public site key, the same one as src/site.mjs
