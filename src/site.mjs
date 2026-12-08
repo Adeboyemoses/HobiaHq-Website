@@ -1,5 +1,7 @@
 // Site-wide settings and the shared page shell. Edit SITE to change facts that appear on every page.
 import fs from 'fs';
+import { esc, iso, fmtDate } from '../shared/format.mjs';
+export { esc, iso, fmtDate };
 
 export const SITE = {
   url: 'https://hobiahq.com',
@@ -14,7 +16,10 @@ export const SITE = {
   city: 'Ikeja', region: 'Lagos', country: 'NG', countryName: 'Nigeria',
   locale: 'en_NG', lang: 'en',
   phaneumUrl: 'https://phaneum.com/',
-  linkedin: '', // add the company page URL once it is live, e.g. https://www.linkedin.com/company/hobia
+  // Cloudflare Turnstile SITE key (public, safe to commit). Leave empty to build forms without the check.
+  // Can also be supplied at build time as TURNSTILE_SITE_KEY. The matching SECRET key lives only in Cloudflare.
+  turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || '0x4AAAAAAGkff8lc6qA_uWQq',
+  linkedin: 'https://www.linkedin.com/company/hobiahq', // add the company page URL once it is live, e.g. https://www.linkedin.com/company/hobia
   // AI crawlers. true = every crawler may read the site, including ones that collect training data.
   // false = search and live-answer crawlers stay allowed, training crawlers are refused.
   allowAiTraining: true,
@@ -24,15 +29,12 @@ export const NAV = [
   ['Companies', '/companies/'], ['About', '/about/'], ['Insights', '/insights/'], ['Careers', '/careers/'],
 ];
 
-export const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 export const abs = p => SITE.url + p;
 const svgInline = (file, cls) => fs.readFileSync(`public/assets/logo/${file}`, 'utf8')
   .replace(/<\?xml[^>]*>\s*/, '').replace(/ width="[^"]*" height="[^"]*"/, '').replace(/ role="img"/, '')
   .replace(/<title>.*?<\/title>/, '').replace(/fill="#[0-9A-Fa-f]{6}"/g, 'fill="currentColor"').replace('<svg ', `<svg class="${cls}" aria-hidden="true" focusable="false" `);
 export const LOGO = svgInline('hobia-wordmark-ink.svg', 'logo');
 export const ENDORSE = svgInline('a-hobia-company-ink.svg', 'endorse');
-export const fmtDate = d => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-export const iso = d => new Date(d).toISOString();
 
 // ── structured data ──────────────────────────────────────────────────────
 export const orgLd = () => ({
@@ -55,30 +57,31 @@ export const shell = (page, assets) => {
   const title = page.path === '/' ? `${SITE.name} | ${SITE.descriptor}` : page.title.includes(SITE.name) ? page.title : `${page.title} | ${SITE.name}`;
   const image = abs(page.image || '/assets/og/default.png');
   const graph = [orgLd(), siteLd(), { '@type': page.ldType || 'WebPage', '@id': abs(page.path) + '#webpage', url: abs(page.path), name: page.title, description: page.description, isPartOf: { '@id': abs('/#website') }, about: { '@id': abs('/#organization') }, inLanguage: 'en' }, ...(page.graph || [])];
+  const hasChallenge = Boolean(SITE.turnstileSiteKey) && String(page.body || '').includes('data-form');
   const cur = p => (page.path === p || (p !== '/' && page.path.startsWith(p)) ? ' aria-current="page"' : '');
   return `<!doctype html>
 <html lang="${SITE.lang}" class="no-js">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'self'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'${hasChallenge ? ' https://challenges.cloudflare.com' : ''}; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'${hasChallenge ? ' https://challenges.cloudflare.com' : ''}; ${hasChallenge ? "frame-src https://challenges.cloudflare.com; " : ''}form-action 'self'; base-uri 'self'; object-src 'none'">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(page.description)}">
 ${page.noindex ? '<meta name="robots" content="noindex, follow">' : '<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">'}
-<link rel="canonical" href="${abs(page.path)}">
+<link rel="canonical" href="${esc(page.canonical || abs(page.path))}">
 <meta property="og:site_name" content="${SITE.name}">
 <meta property="og:type" content="${page.type || 'website'}">
 <meta property="og:title" content="${esc(page.title)}">
 <meta property="og:description" content="${esc(page.description)}">
 <meta property="og:url" content="${abs(page.path)}">
-<meta property="og:image" content="${image}">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
+<meta property="og:image" content="${esc(image)}">
+<meta property="og:image:width" content="${esc(page.imageWidth || 1200)}">
+<meta property="og:image:height" content="${esc(page.imageHeight || 630)}">
 <meta property="og:locale" content="${SITE.locale}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${esc(page.title)}">
 <meta name="twitter:description" content="${esc(page.description)}">
-<meta name="twitter:image" content="${image}">
+<meta name="twitter:image" content="${esc(image)}">
 ${page.head || ''}
 <link rel="alternate" type="application/atom+xml" title="${SITE.name} Insights" href="/insights/feed.xml">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -91,6 +94,7 @@ ${page.head || ''}
 <link rel="stylesheet" href="/assets/${assets.css}">
 ${ld(graph)}
 <script src="/assets/${assets.js}" defer></script>
+${hasChallenge ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>' : ''}
 </head>
 <body class="${page.bodyClass || ''}">
 <a class="skip" href="#main">Skip to content</a>
@@ -137,6 +141,7 @@ export const form = (source, roles) => `<form class="form" data-form action="/ap
   <div class="field"><label for="f-email">Email address</label><input id="f-email" name="email" type="email" autocomplete="email" inputmode="email" required maxlength="254"></div>
   <div class="field"><label for="f-role">I am writing as</label><select id="f-role" name="role">${roles.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
   <div class="field"><label for="f-msg">Message</label><textarea id="f-msg" name="message" rows="5" maxlength="4000"></textarea></div>
+  ${SITE.turnstileSiteKey ? `<div class="field"><div data-turnstile data-sitekey="${SITE.turnstileSiteKey}" data-theme="light"></div></div>` : ''}
   <button class="btn btn--green" type="submit">Send message</button>
   <p class="form__note" data-form-note role="status" aria-live="polite">We read every message and reply within a couple of working days.</p>
   <noscript><p class="form__note">This form needs JavaScript. You can also write to <a href="mailto:${SITE.email}">${SITE.email}</a>.</p></noscript>

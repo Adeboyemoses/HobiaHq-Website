@@ -1,0 +1,50 @@
+{
+  "generated_at": 1796601600000,
+  "articles": [
+    {
+      "slug": "built-with-a-cover",
+      "title": "Built with a cover image",
+      "description": "An article that carries its own cover image and a short list of takeaways.",
+      "date": "2026-12-01",
+      "updated": "2026-12-03",
+      "author": "Hobia",
+      "tags": ["Product", "Notes"],
+      "takeaways": ["Covers are served from /media.", "The share image uses the cover."],
+      "body": "The first paragraph of a realistic article.\n\n## A section\n\nSome more text with a [link](https://hobiahq.com).\n",
+      "cover": { "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg", "alt": "A shop counter at dusk", "width": 1600, "height": 900 },
+      "canonical": null,
+      "noindex": false
+    },
+    {
+      "slug": "plain-no-cover",
+      "title": "A plain article without a cover",
+      "description": "An article with no cover, so it keeps the generated share image.",
+      "date": "2026-11-20",
+      "updated": "2026-11-20",
+      "author": "Hobia",
+      "tags": ["Notes"],
+      "takeaways": [],
+      "body": "Just a paragraph.\n\n- one\n- two\n",
+      "cover": null,
+      "canonical": null,
+      "noindex": false
+    },
+    {
+      "slug": "hidden-from-search",
+      "title": "Hidden from search",
+      "description": "A published article that asks search engines to skip it.",
+      "date": "2026-11-10",
+      "updated": "2026-11-10",
+      "author": "Hobia",
+      "tags": [],
+      "takeaways": [],
+      "body": "Quiet content.\n",
+      "cover": null,
+      "canonical": "https://example.com/original-post",
+      "noindex": true
+    }
+  ],
+  "redirects": [
+    { "from": "/insights/old-name/", "to": "/insights/built-with-a-cover/" }
+  ]
+}

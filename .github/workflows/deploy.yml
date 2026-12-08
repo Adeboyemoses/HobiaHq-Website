@@ -1,12 +1,15 @@
 # Builds the site and publishes it to Cloudflare Pages on every push to main.
-# This is what makes "Save" in /admin go live: the admin commits to GitHub, GitHub runs this.
+# The build reads the published articles from the admin export (/api/admin/export).
+# After the deploy, the last step tells the admin which articles are now live.
 #
-# Needs two repository secrets (GitHub > Settings > Secrets and variables > Actions):
+# Needs three repository secrets (GitHub > Settings > Secrets and variables > Actions):
 #   CLOUDFLARE_API_TOKEN   a token with the "Cloudflare Pages: Edit" permission
 #   CLOUDFLARE_ACCOUNT_ID  from the Cloudflare dashboard
+#   BUILD_TOKEN            the same value as the BUILD_TOKEN secret in the Pages project
 #
-# If the Cloudflare Pages project is already connected to this GitHub repository,
-# delete this file and set the project's build command to "npm run build" and output to "dist".
+# Optional repository variables: CF_PAGES_PROJECT (default hobiahq), SITE_URL (default
+# https://hobiahq.com), EXPORT_URL (only if the export lives somewhere else),
+# TURNSTILE_SITE_KEY (the Turnstile site key for the contact forms).
 name: Deploy
 on:
   push:
@@ -14,7 +17,7 @@ on:
   workflow_dispatch:
 concurrency:
   group: deploy
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -26,9 +29,40 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Check wrangler.toml is filled in
+        shell: bash
+        run: |
+          if grep -n 'REPLACE_WITH' wrangler.toml; then
+            echo "::error::wrangler.toml still has REPLACE_WITH placeholders. Fill in database_id (and the WAITLIST_KV id) and commit it. See README, cutover step 4."
+            exit 1
+          fi
+          if ! grep -qE '^\[\[kv_namespaces\]\]' wrangler.toml || ! grep -qE '^binding *= *"WAITLIST_KV"' wrangler.toml; then
+            echo "::error::wrangler.toml has no WAITLIST_KV binding. Without it the contact form stops saving and rate limiting. See README, cutover step 4."
+            exit 1
+          fi
       - run: npm ci
       - run: npm run build
+        env:
+          BUILD_TOKEN: ${{ secrets.BUILD_TOKEN }}
+          EXPORT_URL: ${{ vars.EXPORT_URL }}   # empty means the build default
+          TURNSTILE_SITE_KEY: ${{ vars.TURNSTILE_SITE_KEY }}   # empty means the default in src/site.mjs
       - run: npx wrangler pages deploy dist --project-name=${{ vars.CF_PAGES_PROJECT || 'hobiahq' }} --branch=main
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Mark scheduled articles live
+        env:
+          BUILD_TOKEN: ${{ secrets.BUILD_TOKEN }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://hobiahq.com' }}
+        shell: bash
+        run: |
+          asOf="$(cat .build/export-generated-at)"
+          if ! [[ "$asOf" =~ ^[0-9]+$ ]]; then
+            echo "::error::.build/export-generated-at is not a number: '$asOf'"
+            exit 1
+          fi
+          jq -n --argjson asOf "$asOf" '{asOf:$asOf}' \
+            | curl --fail-with-body -sS -X POST \
+                -H "Authorization: Bearer $BUILD_TOKEN" \
+                -H "Content-Type: application/json" \
+                --data @- "$SITE_URL/api/admin/deployed"
