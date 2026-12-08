@@ -37,7 +37,7 @@ If you run `wrangler pages deploy .` out of habit, the live site will break, bec
 | `functions/api/waitlist.js` | The contact and careers form |
 | `admin-src/` | The admin app. `scripts/build-admin.mjs` bundles it into `dist/admin/` |
 | `migrations/` | The D1 database schema |
-| `scripts/` | `build-admin.mjs` and `import-articles.mjs` |
+| `scripts/` | `build-admin.mjs` |
 | `tests/` | The test suite |
 | `public/` | Copied to the site as it is: logo files, fonts, favicons, `_headers`, `_redirects` |
 | `.github/workflows/deploy.yml` | Builds and deploys on every push to `main`, then marks scheduled articles live |
@@ -141,7 +141,7 @@ In GitHub, also add the repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_A
    This deploy goes to **production on purpose**, from your branch, so the functions exist on hobiahq.com. `--branch=main` is what makes it production. Without it wrangler makes a preview and the export check below fails. The project name must match your Pages project (the workflow uses the `CF_PAGES_PROJECT` variable, default `hobiahq`).
    After this deploy, open Settings, Bindings in the Pages project and confirm `DB`, `MEDIA` and `WAITLIST_KV` are listed, and that `curl "https://hobiahq.com/api/waitlist?check=1"` shows `"kv": { "bound": true, ... }`.
 
-2. Import the old articles as drafts: `node scripts/import-articles.mjs --remote`
+2. Import the old articles as drafts. This is done and the importer is removed. The three original Markdown articles are in git history (`content/insights/`, before the cleanup commit) if they are ever needed.
 3. Check the export works. It should print JSON with an `articles` list:
 
    ```bash
@@ -161,7 +161,6 @@ The first is the form health check. The second prints JSON with an `articles` li
 
 **6. First sign-in.** Open `https://hobiahq.com/admin`, enter an address from `ADMIN_EMAILS`, then enter the code that arrives by email.
 
-**7. Clean up after the cutover.** Once the production import is confirmed in the admin, delete `content/insights/` and remove `gray-matter` from `package.json`. Delete `scripts/import-articles.mjs` and `tests/import.test.mjs` too, because they need both.
 
 ### The three launch drafts
 
