@@ -132,7 +132,8 @@ export const rule = '<span class="rule" aria-hidden="true"></span>';
 export const eyebrow = t => `<p class="eyebrow">${t}</p>`;
 export const pageHead = (eb, h1, lead) => `<section class="phead"><div class="wrap">${eyebrow(eb)}<h1>${h1}</h1>${lead ? `<p class="lead">${lead}</p>` : ''}</div></section>`;
 export const cta = (h, p, label = 'Talk to us', href = '/contact/') => `<section class="band"><div class="wrap band__in"><div><h2>${h}</h2><p>${p}</p></div><a class="btn btn--mint" href="${href}">${label}</a></div></section>`;
-export const postCard = p => `<article class="card post"><p class="meta"><time datetime="${iso(p.date)}">${fmtDate(p.date)}</time><span>${p.minutes} min read</span></p><h3><a href="${p.path}">${esc(p.title)}</a></h3><p>${esc(p.description)}</p></article>`;
+const postThumb = p => p.cover ? `<a class="post-thumb" href="${p.path}" tabindex="-1" aria-hidden="true"><img src="/media/${p.cover.key}" alt="" width="${p.cover.width}" height="${p.cover.height}" loading="lazy" decoding="async"></a>` : '';
+export const postCard = p => `<article class="card post">${postThumb(p)}<p class="meta"><time datetime="${iso(p.date)}">${fmtDate(p.date)}</time><span>${p.minutes} min read</span></p><h3><a href="${p.path}">${esc(p.title)}</a></h3><p>${esc(p.description)}</p></article>`;
 export const form = (source, roles) => `<form class="form" data-form action="/api/waitlist" method="post" novalidate>
   <input type="hidden" name="cr_reference" value="">
   <input type="hidden" name="loaded_at" value="">

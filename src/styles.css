@@ -92,6 +92,8 @@ h3{font-size:20px;line-height:1.3;font-weight:600;letter-spacing:-.015em}
 .sec--white .card{background:var(--paper)}
 .card h3 a{text-decoration:none}.card h3 a:hover{text-decoration:underline;text-decoration-color:var(--green)}
 .posts{margin-top:36px;gap:24px}
+.post-thumb{display:block;margin:-28px -28px 20px;aspect-ratio:16/9;overflow:hidden;border-radius:3px 3px 0 0;background:var(--line)}
+.post-thumb img{display:block;width:100%;height:100%;object-fit:cover}
 .post h3{margin-bottom:10px;font-size:21px}
 .post p:last-child{color:var(--slate);font-size:16px}
 .note{margin-top:36px}.note h2,.note h3{margin-bottom:8px;font-size:21px}.note p+p{margin-top:12px}
